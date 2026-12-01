@@ -24,8 +24,9 @@ Jest pisany pod Windows, Linux i macOS.
 
 ## Ustalenia z właścicielem
 
-- Nowy program jest pisany od zera w Rust. **Starego kodu w Pythonie nie
-  zmieniamy ani nie commitujemy.** Leży w katalogu nadrzędnym.
+- Program jest pisany od zera w Rust. Stara wersja w Pythonie nigdy nie była
+  w commitach. 2026-12-01 na prośbę właściciela przeniesiono ją z katalogu
+  nadrzędnego do Kosza systemu Windows.
 - Interfejs i dokumentacja są po polsku.
 - Tabela po stronie libVescCan nie pokazuje wartości. Pojawiają się
   w osobnym panelu po kliknięciu ramki, razem z wykresami.
@@ -47,13 +48,14 @@ Decyzje podjęte podczas pisania, które właściciel może zmienić:
 - **To repo** (`rust/`) zawiera tylko nowy program. Gałąź to `main`. W chwili
   pierwszego commita nie było zdalnego repozytorium, a właściciel prosił, żeby
   **jeszcze nigdzie nie pushować**. Przed pushem zapytaj o zgodę.
-- **Katalog nadrzędny to osobne repozytorium** ze starym kodem. Też nie ma
-  commitów, a `.gitmodules` i `vendor/libVescCan` były w nim w indeksie
-  jeszcze przed rozpoczęciem tej pracy. Komendy git dla nowego programu
-  uruchamiaj w `rust/`. W katalogu nadrzędnym nie używaj `git add .`, bo doda
-  stary kod, a `rust/` tylko jako odnośnik do osobnego repo.
+- **Katalog nadrzędny to osobne repozytorium bez commitów.** Po usunięciu
+  starego kodu zostały w nim tylko `.git`, `LICENSE` i `rust/`. Komendy git
+  dla programu uruchamiaj w `rust/`. W katalogu nadrzędnym nie używaj
+  `git add .`, bo doda `rust/` tylko jako odnośnik do osobnego repo.
 - **libVescCan** to submoduł `vendor/libVescCan` na commicie
-  `5bf7b13bdfe128af18db3f6e08ea4207d68d6ad7`. Nie zmieniaj jego plików.
+  `9701bf5dcce2bc39d1050aa5d25d58877b54dff3` (gałąź `master`, po scaleniu
+  [AlvaroBajceps/libVescCan#18](https://github.com/AlvaroBajceps/libVescCan/pull/18)).
+  Nie zmieniaj jego plików. Pierwszy commit tego repo wskazuje jeszcze `5bf7b13`.
 - Katalogi `rust/` i nadrzędny zachowały stare nazwy. Zmieniła się nazwa
   programu, pakietu i pliku wykonywalnego.
 
@@ -103,17 +105,29 @@ a ramki pominięte po jego przekroczeniu są liczone.
 ## Pułapki
 
 - **Kolejność pól** w `src/vesc.rs` musi być taka sama jak w `native/bridge.c`.
-- **Poprawki do libVescCan:**
-  - `build.rs` zamienia stałe MUX na `#define`, bo MSVC ich nie przyjmuje
-    (C2099), i poprawia odczyt liczb bez znaku;
-  - `bridge.c` poprawia napięcie STATUS_9 powyżej 32,767 V. Próg to dokładnie
-    32768 po skalowaniu, a wcześniejszy próg 32767 powodował niezdefiniowane
-    zachowanie;
-  - gdy po aktualizacji makra odczytu będą inne, budowanie celowo się zatrzyma.
+- **Układ ramki zależy od komendy i VESC ID.** `vesc::message` najpierw szuka
+  układu dla danego urządzenia, a potem ogólnego. ID urządzeń są w `src/vesc.rs`
+  i `native/bridge.c` i muszą być takie same. Maski bitów pochodzą z nagłówków
+  libVescCan. Nieznanym urządzeniom nie przypisuj znaczenia bajtów.
+- **Opisy flag** są w `src/vesc.rs` obok nazw i pochodzą z README libVescCan.
+  Nie zgaduj ich, bo użytkownik na ich podstawie ustawia urządzenia. Test
+  wymaga opisu każdej flagi. W „Szczegółach” flagi są poza siatką, bo jej
+  komórki nie zawijają tekstu i długi opis rozpychałby panel.
+- **`SET_CONFIG` wymaga potwierdzenia**, bo same zera też są poleceniem i mogą
+  odciąć zasilanie. Zmiana VESC ID usuwa potwierdzenie, a zmiana układu także
+  wartości. Nie usuwaj tych zabezpieczeń.
+- **Nieznana zapisana komenda** (np. 33) musi pozostać błędem. Wcześniej program
+  zamieniał ją na SET_DUTY.
+- **STATUS_9:** pierwsze cztery pola mają te same miejsca co w starym układzie,
+  bo odwołują się do nich zapisane wybory wykresów.
+- **Poprawka do libVescCan:** `build.rs` poprawia odczyt liczb bez znaku w kopii
+  nagłówków. Gdy po aktualizacji makra odczytu będą inne, budowanie celowo się
+  zatrzyma. Obejścia dla stałych MUX i napięcia STATUS_9 nie są już potrzebne.
 - **Zakres i32** jest celowo trochę mniejszy od pełnego. libVescCan liczy na
   `f32`, więc tuż przy granicy wartość zmieniała znak.
 - **Długość ramek:** status może być dłuższy, niż oczekuje libVescCan, ale
-  polecenie musi mieć dokładną długość. Zwykły VESC używa komend 5 i 6
+  polecenie oraz STATUS_9, STATUS_13 i HEARTBEAT_STATUS (`exact`) muszą mieć
+  dokładną długość. Zwykły VESC używa komend 5 i 6
   do czegoś innego.
 - **SLCAN w CANable:** nie ma polecenia `L`. Tylko nasłuch włącza `M1` przed
   `O`. Nie wysyłaj pustego `CR`, bo według komentarza w kodzie canable2-fw
@@ -129,7 +143,9 @@ a ramki pominięte po jego przekroczeniu są liczone.
   Pilnuje tego test `rows_can_be_clicked_while_frames_keep_coming`.
 - **Czas w testach interfejsu:** `egui_kittest` domyślnie przesuwa zegar
   o 0,25 s na krok, więc dłuższe przytrzymanie przestaje być kliknięciem.
-  W takich testach ustaw `with_step_dt`.
+  W takich testach ustaw `with_step_dt`. Na obciążonym komputerze w zadanym
+  czasie może zmieścić się tylko jedna klatka, dlatego `run` w testach dodaje
+  na końcu jeszcze trzy.
 - **Pauza:** `Store` jest kopiowany, a `History` nie, bo może mieć ok. 120 MB.
   Zapamiętuje tylko chwilę, na której ma się zatrzymać widok.
 - **Duże wykresy:** z każdego odcinka zostają minimum i maksimum, żeby
@@ -145,12 +161,18 @@ a ramki pominięte po jego przekroczeniu są liczone.
 Dokładny stan jest w [README.md](README.md#co-sprawdzono). W skrócie:
 
 - **Windows:** testy, clippy, budowanie release i uruchomienie.
-- **Linux:** tylko testy w WSL, na wersji debug zbudowanej na Windowsie
-  kompilatorem Zig. Okno jednej z wcześniejszych wersji działało na Waylandzie
-  z `LIBGL_ALWAYS_SOFTWARE=1`. Z domyślną grafiką WSLg się nie uruchamia,
-  a na X11 w tym WSL brakowało `libxkbcommon-x11`.
-- **macOS:** tylko `cargo check`, bez linkowania i uruchomienia.
-- **UBSan:** po poprawkach nie zgłosił nic przy 520 tys. zdekodowanych losowych
+- **Linux:** testy w WSL na wersjach debug i release, zbudowanych na Windowsie
+  kompilatorem Zig. Plik release z `dist/` uruchamia się w WSLg także
+  z domyślną grafiką (3 z 3 prób po 8 s). Poprzedni plik w 3 z 7 prób zamknął
+  się wcześniej z kodem 0. Nie ustalono przyczyny (mogło to być ręczne
+  zamknięcie okna) i później to się nie powtórzyło. Wersja debug wymagała `LIBGL_ALWAYS_SOFTWARE=1`,
+  a przyczyny nie ustalono. Na X11 w tym WSL brakowało `libxkbcommon-x11`.
+- **macOS:** plik uniwersalny zlinkowany na Windowsie, **nigdy nie uruchomiony**.
+  Zamiast SDK Apple użyto własnych plików `.tbd` z nazwami bibliotek i opcji
+  `-undefined dynamic_lookup`, więc brakujący symbol wyjdzie na jaw dopiero na
+  Macu. Podpis ad hoc części dla Apple Silicon jest poprawny, a część dla
+  Intela nie ma podpisu. Przed publikacją zbuduj program na prawdziwym Macu.
+- **UBSan:** po poprawkach nie zgłosił nic przy 1,64 mln zdekodowanych losowych
   ramek. Program użyty do tego testu nie jest częścią repozytorium. Kompilator
   Zig w trybie debug sam włącza UBSan, który przerywa program błędem
   `Illegal instruction`. Nie wyłączaj go, tylko znajdź przyczynę.
@@ -160,7 +182,15 @@ Dokładny stan jest w [README.md](README.md#co-sprawdzono). W skrócie:
 Do kompilacji na inne systemy dodano przez `rustup` targety
 `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin` i `x86_64-apple-darwin`.
 Do zwykłego budowania nie są potrzebne. Skrypty użyte do tej kompilacji były
-tymczasowe i nie ma ich w repozytorium.
+tymczasowe i nie ma ich w repozytorium. Użyto Ziga 0.14.1
+z PyPI (pakiet `ziglang`). Jest zainstalowany w katalogu tymczasowym, który
+może zniknąć. W razie potrzeby zainstaluj tę samą wersję ponownie.
+
+Gotowe pliki są lokalnie w `dist/`, którego też nie ma w repozytorium.
+`.cargo/config.toml` wbudowuje runtime C w plik `.exe`. Plik dla Linuksa
+zlinkowano Zigiem dla glibc 2.28. Przy kompilacji na inny system podawaj
+`-fwrapv -fno-strict-aliasing` wprost: gdy wykrywanie kompilatora się nie uda,
+`build.rs` może je pominąć.
 
 ## Następne kroki
 

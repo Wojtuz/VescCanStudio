@@ -586,7 +586,7 @@ impl App {
         });
 
         let columns =
-            [(ID_TITLE, 58.0), ("Ramka", 126.0), ("", 22.0), ("Liczba", 50.0), ("Okres ms", 60.0)];
+            [(ID_TITLE, 56.0), ("Ramka", 146.0), ("", 22.0), ("Liczba", 50.0), ("Okres ms", 60.0)];
         let mut table = table(ui, "tree", &columns);
         if reveal.is_some()
             && let Some(row) = rows.iter().position(
@@ -658,6 +658,9 @@ impl App {
                             Decoded::Ok { .. } => RichText::new(name).strong(),
                             Decoded::BadLength { .. } => {
                                 RichText::new(format!("{name} (zła długość)")).color(RED)
+                            }
+                            Decoded::Invalid { .. } => {
+                                RichText::new(format!("{name} (złe dane)")).color(RED)
                             }
                             // The folder already says that it is unknown.
                             Decoded::Unknown(header) => {
@@ -897,7 +900,7 @@ impl eframe::App for App {
             .frame(frame)
             .resizable(true)
             .default_size(0.6 * width)
-            .size_range(260.0..=(0.62 * width).min(width - 290.0).max(260.0))
+            .size_range(260.0..=(0.6 * width).min(width - 290.0).max(260.0))
             .show(ui, |ui| self.raw_section(ui));
         egui::CentralPanel::default().frame(frame).show(ui, |ui| self.tree_section(ui));
     }
@@ -973,7 +976,12 @@ mod tests {
 
     fn demo(size: [f32; 2]) -> Harness<'static, App> {
         let settings = Settings { adapter: "demo".into(), ..Settings::default() };
-        Harness::builder().with_size(size).build_eframe(|cc| App { settings, ..App::new(cc) })
+        // Close to real time. By default every step takes 250 ms as far as egui
+        // knows, so holding the button for a few steps would not be a click.
+        Harness::builder()
+            .with_size(size)
+            .with_step_dt(0.01)
+            .build_eframe(|cc| App { settings, ..App::new(cc) })
     }
 
     /// Steps in real time, because the demo bus runs in its own thread.
@@ -983,6 +991,9 @@ mod tests {
             harness.step();
             std::thread::sleep(Duration::from_millis(5));
         }
+        // On a busy computer the time may be enough for one step only, but the
+        // result of a click is drawn in the next one.
+        harness.run_steps(3);
     }
 
     fn click(harness: &mut Harness<'_, App>, label: &str) {
@@ -1076,13 +1087,7 @@ mod tests {
     /// New frames move the rows between pressing and releasing the button.
     #[test]
     fn rows_can_be_clicked_while_frames_keep_coming() {
-        let settings = Settings { adapter: "demo".into(), ..Settings::default() };
-        // Close to real time. By default every step takes 250 ms as far as egui
-        // knows, and holding the button that long is not a click.
-        let mut harness = Harness::builder()
-            .with_size([1400.0, 900.0])
-            .with_step_dt(0.01)
-            .build_eframe(|cc| App { settings, ..App::new(cc) });
+        let mut harness = demo([1400.0, 900.0]);
         click(&mut harness, "Połącz");
         run(&mut harness, 1200);
         for row in [3, 6] {
@@ -1402,6 +1407,24 @@ mod tests {
             Composer { command: 32, values: vec![2.0, 9.0], ..Composer::default() };
         run(&mut harness, 6000);
         harness.render().unwrap().save("target/screenshots/grouped.png").unwrap();
+
+        for (id, vesc_id, file) in
+            [("00002B92", 0x92, "hotswap"), ("00001F90", 0xA0, "battery"), ("0000EB5A", 5, "other")]
+        {
+            harness.query_all_by_label(id).next().unwrap().click();
+            harness.state_mut().settings.composer =
+                Composer { command: 103, vesc_id, values: Vec::new(), ..Composer::default() };
+            run(&mut harness, 300);
+            let image = harness.render().unwrap();
+            image.save(format!("target/screenshots/{file}.png")).unwrap();
+        }
+        for command in [31, 32, 43, 235] {
+            harness.state_mut().settings.composer =
+                Composer { command, vesc_id: 0x92, values: Vec::new(), ..Composer::default() };
+            run(&mut harness, 300);
+            let image = harness.render().unwrap();
+            image.save(format!("target/screenshots/form_{command}.png")).unwrap();
+        }
 
         harness.set_size(egui::vec2(900.0, 600.0));
         click(&mut harness, "Kolejno");

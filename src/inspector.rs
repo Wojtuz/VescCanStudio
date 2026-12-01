@@ -92,6 +92,9 @@ pub fn ui(
             if let Decoded::Ok { header, message, values, extra_bytes } = decoded {
                 ui.add_space(6.0);
                 values_ui(ui, settings, subject, message, &values);
+                if !message.note.is_empty() {
+                    ui.weak(message.note);
+                }
                 if extra_bytes > 0 {
                     ui.weak(format!("Dodatkowe bajty na końcu: {extra_bytes}"));
                 }
@@ -180,24 +183,39 @@ fn values_ui(
     values: &[f64],
 ) {
     let key = subject.record.key();
-    egui::Grid::new(("values", message.command))
+    let big = |text: String| RichText::new(text).monospace().size(15.0).strong();
+    egui::Grid::new(("values", message.command, message.device))
         .num_columns(4)
         .striped(true)
         .spacing([14.0, 6.0])
         .show(ui, |ui| {
             for (index, (field, value)) in message.fields.iter().zip(values).enumerate() {
+                if matches!(field.kind, Kind::Flags(_)) {
+                    continue;
+                }
                 ui.label(field.label);
-                let text = match field.kind {
-                    Kind::Flags(_) => field.format(*value).replace(" | ", "\n"),
-                    _ => field.format(*value),
-                };
-                ui.label(RichText::new(text).monospace().size(15.0).strong());
+                ui.label(big(field.format(*value)));
                 if field.is_numeric() {
                     chart_choice(ui, settings, message, Signal { key, field: index });
                 }
                 ui.end_row();
             }
         });
+    // Below the grid, because its cells do not wrap: meanings of flags would
+    // make the whole section wider.
+    for (field, value) in message.fields.iter().zip(values) {
+        if let Kind::Flags(bits) = field.kind {
+            ui.add_space(4.0);
+            ui.label(field.label);
+            for (name, meaning) in vesc::active_flags(bits, *value) {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_space(14.0);
+                    ui.label(big(name));
+                    ui.weak(meaning);
+                });
+            }
+        }
+    }
 }
 
 /// Whether the field has a chart, and whether that chart is pinned.

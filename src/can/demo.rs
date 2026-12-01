@@ -24,7 +24,7 @@ impl Demo {
     fn step(&mut self, out: &mut Vec<BusEvent>) {
         let t = self.tick as f64 * STEP.as_secs_f64();
         let mut status = |command, id, values: &[f64]| {
-            let message = vesc::message(command).expect("demo uses known messages");
+            let message = vesc::message(command, id).expect("demo uses known messages");
             out.extend(vesc::encode(message, id, values).map(BusEvent::Rx));
         };
         for id in [23, 24] {
@@ -52,7 +52,14 @@ impl Demo {
         }
         if self.tick.is_multiple_of(25) {
             status(30, 60, &[250.0 + 20.0 * t.sin(), 220.0, 100.0, 7.2, 35.0]);
-            status(31, 70, &[48.5, -3.2, 25.0, 84.0, 0.0, 3.0]);
+            // Left and center battery discharge; there is none on the right.
+            status(31, 0x90, &[23.6, -3.2 + 0.4 * t.sin(), 25.0, 84.0, 96.0, 4.0, 0.0]);
+            status(31, 0x91, &[23.1, -2.9 - 0.4 * t.sin(), 26.0, 71.0, 254.0, 4.0, 0.0]);
+            let hotswap = f64::from(0b0100_1011);
+            let state = [hotswap, 0.0, 0.0, 1.0, 2.0, 255.0, 4.0, 6.0, 6.0, 1.0];
+            status(43, vesc::HOTSWAP, &state);
+            status(235, vesc::HOTSWAP, &[1.0, 0.0, hotswap]);
+            status(235, 90, &[1.0, 3.0, 0.0]);
             status(32, 90, &[2.0, 8.0]);
             let heartbeat = [0xDE, 0xAD, (self.tick / 25) as u8];
             out.extend(CanFrame::data(0x123, false, &heartbeat).map(BusEvent::Rx));

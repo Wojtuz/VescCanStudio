@@ -22,6 +22,9 @@ pub struct Composer {
     /// CubeMars reads SET_POS with a 100 times smaller scale than libVescCan
     /// writes it (see the note in libVescCan's README).
     pub cubemars: bool,
+    /// The user knows what SET_CONFIG does to this device. No default is safe:
+    /// zeros can cut the power, and devices keep the settings.
+    pub config_confirmed: bool,
     pub raw_id: String,
     pub raw_extended: bool,
     pub raw_remote: bool,
@@ -38,6 +41,7 @@ impl Default for Composer {
             vesc_id: 1,
             values: vec![0.0],
             cubemars: false,
+            config_confirmed: false,
             raw_id: "00000101".into(),
             raw_extended: true,
             raw_remote: false,
@@ -49,23 +53,54 @@ impl Default for Composer {
 }
 
 impl Composer {
-    fn message(&self) -> &'static Message {
-        vesc::message(self.command).unwrap_or(&MESSAGES[0])
+    /// `None` if it was saved by a version that knew other messages. Never
+    /// replace it with another one: the user could send that by mistake.
+    fn message(&self) -> Option<&'static Message> {
+        vesc::message(self.command, self.vesc_id)
     }
 
     fn select(&mut self, message: &Message) {
         self.command = message.command;
-        self.values = message.fields.iter().map(|f| 0f64.clamp(f.min, f.max)).collect();
+        self.values = message.fields.iter().map(vesc::Field::initial).collect();
+        self.config_confirmed = false;
+    }
+
+    /// Keeps values from being read in another layout, and the confirmation
+    /// from applying to another device.
+    fn set_vesc_id(&mut self, vesc_id: u8) {
+        if vesc_id == self.vesc_id {
+            return;
+        }
+        let before = self.message();
+        self.vesc_id = vesc_id;
+        self.config_confirmed = false;
+        if let Some(message) = self.message()
+            && before != Some(message)
+        {
+            self.select(message);
+        }
+    }
+
+    /// HotSwap in manual mode with every battery switched off.
+    fn cuts_power(&self) -> bool {
+        let control = self.values.first().copied().unwrap_or(0.0) as u32;
+        (self.command, self.vesc_id) == (vesc::SET_CONFIG, vesc::HOTSWAP) && control & 0b1111 == 0
     }
 
     pub fn build(&self) -> Result<CanFrame, String> {
         match self.mode {
             Mode::Vesc => {
+                let message = self.message().ok_or_else(|| {
+                    format!("Tej wersji libVescCan brakuje komendy {}. Wybierz inną.", self.command)
+                })?;
+                if self.command == vesc::SET_CONFIG && !self.config_confirmed {
+                    return Err("Przed wysłaniem SET_CONFIG zaznacz potwierdzenie.".into());
+                }
                 let mut values = self.values.clone();
                 if self.cubemars && self.command == vesc::SET_POS {
                     values.iter_mut().for_each(|v| *v /= 100.0);
                 }
-                vesc::encode(self.message(), self.vesc_id, &values)
+                vesc::encode(message, self.vesc_id, &values)
             }
             Mode::Raw => {
                 let id = parse_hex_id(&self.raw_id)?;
@@ -80,7 +115,10 @@ impl Composer {
 
     pub fn title(&self) -> String {
         match self.mode {
-            Mode::Vesc => format!("{} (ID {})", self.message().name, self.vesc_id),
+            Mode::Vesc => match self.message() {
+                Some(message) => format!("{} (ID {})", message.name, self.vesc_id),
+                None => format!("nieznana komenda {} (ID {})", self.command, self.vesc_id),
+            },
             Mode::Raw => "RAW".into(),
         }
     }
@@ -96,26 +134,59 @@ impl Composer {
                 Mode::Raw => self.raw_ui(ui),
             }
         });
+        // Outside the grid, whose cells do not wrap long text.
+        if self.mode == Mode::Vesc
+            && let Some(message) = self.message()
+        {
+            self.notes_ui(ui, message);
+        }
+    }
+
+    fn notes_ui(&mut self, ui: &mut egui::Ui, message: &Message) {
+        if !message.note.is_empty() {
+            ui.weak(message.note);
+        }
+        if message.command != vesc::SET_CONFIG {
+            return;
+        }
+        let warn = ui.visuals().warn_fg_color;
+        if self.cuts_power() {
+            ui.colored_label(
+                warn,
+                "AUTO i wszystkie HS są wyłączone. Z rezystorami może to odciąć zasilanie.",
+            );
+        }
+        ui.colored_label(
+            warn,
+            "Ta ramka ustawia cały stan urządzenia. Zostaje on aktywny bez limitu czasu, także \
+             po STOP i rozłączeniu.",
+        );
+        ui.checkbox(&mut self.config_confirmed, "Rozumiem, pozwól wysłać");
     }
 
     fn vesc_ui(&mut self, ui: &mut egui::Ui) {
         // Settings saved by another version may not match the message any more.
         let message = self.message();
-        if self.command != message.command || self.values.len() != message.fields.len() {
+        if let Some(message) = message
+            && self.values.len() != message.fields.len()
+        {
             self.select(message);
         }
+        let current = message.map_or("nieznana", |m| m.name);
 
         let name = ui.label("Ramka").id;
         let mut chosen = None;
         egui::ComboBox::from_id_salt("message")
             .width(240.0)
-            .selected_text(format!("{} · {}", message.command, message.name))
+            .selected_text(format!("{} · {current}", self.command))
             .show_ui(ui, |ui| {
                 for (title, status) in [("Komendy", false), ("Statusy (symulacja)", true)] {
                     ui.weak(title);
-                    for m in MESSAGES.iter().filter(|m| m.is_status == status) {
+                    // Each message once; the VESC ID decides about its layout.
+                    let general = MESSAGES.iter().filter(|m| m.device.is_none());
+                    for m in general.filter(|m| m.is_status == status) {
                         let text = format!("{} · {}", m.command, m.name);
-                        if ui.selectable_label(m.command == message.command, text).clicked() {
+                        if ui.selectable_label(m.command == self.command, text).clicked() {
                             chosen = Some(m);
                         }
                     }
@@ -124,17 +195,19 @@ impl Composer {
             .response
             .labelled_by(name);
         ui.end_row();
-        if let Some(m) = chosen {
+        if let Some(m) = chosen.and_then(|m: &Message| vesc::message(m.command, self.vesc_id)) {
             self.select(m);
         }
-        let message = self.message();
 
         let name = ui.label("VESC ID").id;
         ui.horizontal(|ui| {
-            ui.add(egui::DragValue::new(&mut self.vesc_id)).labelled_by(name);
+            let mut vesc_id = self.vesc_id;
+            ui.add(egui::DragValue::new(&mut vesc_id)).labelled_by(name);
+            self.set_vesc_id(vesc_id);
             ui.weak(format!("0x{:02X}", self.vesc_id));
         });
         ui.end_row();
+        let Some(message) = self.message() else { return };
 
         for (i, (field, value)) in message.fields.iter().zip(&mut self.values).enumerate() {
             let name = ui.label(field.label).id;
@@ -154,13 +227,39 @@ impl Composer {
                 }
                 Kind::Flags(bits) => {
                     ui.vertical(|ui| {
-                        for (bit, name) in bits.iter().enumerate() {
+                        for (bit, (name, meaning)) in bits.iter().enumerate() {
                             let mask = 1u32 << bit;
                             let mut on = *value as u32 & mask != 0;
-                            if ui.checkbox(&mut on, *name).changed() {
+                            // One widget, so that the meaning can be clicked too.
+                            let text = (*name, egui::RichText::new(*meaning).weak());
+                            if ui.checkbox(&mut on, text).changed() {
                                 *value = f64::from(*value as u32 ^ mask);
                             }
                         }
+                    });
+                }
+                Kind::Hex => {
+                    ui.add(
+                        egui::DragValue::new(value)
+                            .range(field.min..=field.max)
+                            .hexadecimal(2, false, true)
+                            .prefix("0x")
+                            .speed(0.1),
+                    )
+                    .labelled_by(name);
+                    *value = value.round();
+                }
+                Kind::Coded { .. } => {
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::DragValue::new(value)
+                                .range(field.min..=field.max)
+                                .fixed_decimals(0)
+                                .speed(0.1),
+                        )
+                        .labelled_by(name);
+                        *value = value.round();
+                        ui.weak(field.format(*value));
                     });
                 }
                 Kind::Int => {
@@ -277,7 +376,9 @@ mod tests {
     fn selecting_any_message_gives_a_valid_frame() {
         let mut c = Composer::default();
         for message in MESSAGES {
+            c.set_vesc_id(message.device.unwrap_or(1));
             c.select(message);
+            c.config_confirmed = true;
             assert_eq!(c.build().unwrap().dlc, message.len, "{}", message.name);
         }
     }
@@ -288,13 +389,20 @@ mod tests {
     fn every_form_can_be_displayed() {
         let ui = |ui: &mut egui::Ui, c: &mut Composer| {
             c.ui(ui);
-            ui.label(vesc::decode(&c.build().unwrap()).summary());
+            match c.build() {
+                Ok(frame) => ui.label(vesc::decode(&frame).summary()),
+                Err(error) => ui.label(error),
+            };
         };
         let mut harness = egui_kittest::Harness::builder()
             .with_size([900.0, 600.0])
             .build_ui_state(ui, Composer::default());
         for message in MESSAGES {
-            harness.state_mut().select(message);
+            let composer = harness.state_mut();
+            composer.set_vesc_id(message.device.unwrap_or(1));
+            composer.select(message);
+            harness.run_steps(3);
+            harness.state_mut().config_confirmed = true;
             harness.run_steps(3);
         }
         for remote in [false, true] {
@@ -308,5 +416,50 @@ mod tests {
     fn mismatched_saved_values_are_rejected() {
         let c = Composer { command: 6, values: vec![1.0], ..Composer::default() };
         assert!(c.build().is_err());
+        // STATUS_9 saved before its layout changed.
+        let values = vec![48.0, -2.0, -5.0, 80.0, 0.0, 9.0];
+        let c = Composer { command: 31, values, ..Composer::default() };
+        assert!(c.build().is_err());
+    }
+
+    /// MUX_CONFIG_1 was removed. It must not turn into something else, even
+    /// after the form has been shown.
+    #[test]
+    fn removed_messages_are_rejected() {
+        let values = vec![1.0];
+        let saved = Composer { command: 33, values, ..Composer::default() };
+        let mut harness =
+            egui_kittest::Harness::builder().build_ui_state(|ui, c: &mut Composer| c.ui(ui), saved);
+        harness.run_steps(3);
+        let c = harness.state();
+        assert_eq!((c.command, &c.values[..]), (33, &[1.0][..]));
+        assert!(c.build().unwrap_err().contains("33"));
+        assert!(c.title().contains("33"));
+    }
+
+    #[test]
+    fn set_config_needs_a_confirmation_for_every_device() {
+        let mut c = Composer::default();
+        c.select(vesc::message(vesc::SET_CONFIG, 1).unwrap());
+        assert!(c.build().is_err());
+        c.values = vec![8.0, 1.0];
+        c.config_confirmed = true;
+        assert_eq!(c.build().unwrap().payload(), [8, 1]);
+
+        // Another device without its own layout keeps the bytes.
+        c.set_vesc_id(2);
+        assert_eq!((&c.values[..], c.config_confirmed), (&[8.0, 1.0][..], false));
+        c.config_confirmed = true;
+        c.set_vesc_id(vesc::HOTSWAP);
+        assert_eq!((&c.values[..], c.config_confirmed), (&[0.0; 3][..], false));
+        assert!(c.build().is_err() && c.cuts_power());
+        c.values[0] = 8.0;
+        assert!(!c.cuts_power());
+
+        // Values of ordinary messages survive, and need no confirmation.
+        let mut c = Composer { values: vec![2.0], ..Composer::default() };
+        c.set_vesc_id(vesc::HOTSWAP);
+        assert_eq!(c.values, [2.0]);
+        assert!(c.build().is_ok());
     }
 }

@@ -75,9 +75,8 @@ Nakład: **S** to mała zmiana, **M** średnia, **L** duża.
 
 ## libVescCan i kod
 
-1. **Zgłoszenie poprawek autorom libVescCan (S).** Odczyt liczb bez znaku,
-   stałe nieakceptowane przez MSVC i zakres napięcia STATUS_9. Po ich
-   przyjęciu można usunąć obejścia z `build.rs` i `bridge.c`. Wymaga zgody
+1. **Zgłoszenie poprawki autorom libVescCan (S).** Chodzi o odczyt liczb bez
+   znaku. Po jej przyjęciu można usunąć obejście z `build.rs`. Wymaga zgody
    właściciela projektu na publikację zgłoszenia.
 2. **Sprawdzanie katalogu ramek (M).** Nazwy, jednostki i zakresy
    w `src/vesc.rs` są wpisane ręcznie. Test porównujący je z libVescCan

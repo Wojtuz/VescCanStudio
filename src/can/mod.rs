@@ -615,7 +615,7 @@ mod tests {
     #[test]
     fn demo_produces_decodable_traffic_and_follows_setpoints() {
         let connection = Connection::open(Adapter::Demo, 500_000, false);
-        let rpm = crate::vesc::encode(crate::vesc::message(3).unwrap(), 23, &[1234.0]).unwrap();
+        let rpm = crate::vesc::encode(crate::vesc::message(3, 23).unwrap(), 23, &[1234.0]).unwrap();
         connection.send(Command::Send(rpm));
         pause(700);
         let mut names = std::collections::BTreeSet::new();
@@ -629,7 +629,16 @@ mod tests {
                 }
             }
         }
-        for name in ["STATUS_1", "STATUS_4", "STATUS_5", "STATUS_9", "STATUS_11", "STATUS_12"] {
+        for name in [
+            "STATUS_1",
+            "STATUS_4",
+            "STATUS_5",
+            "STATUS_9",
+            "STATUS_11",
+            "STATUS_12",
+            "STATUS_13",
+            "HEARTBEAT_STATUS",
+        ] {
             assert!(names.contains(name), "{name} missing from {names:?}");
         }
         assert!(followed);

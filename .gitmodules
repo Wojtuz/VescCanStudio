@@ -1,3 +1,4 @@
 [submodule "vendor/libVescCan"]
 	path = vendor/libVescCan
 	url = https://github.com/AlvaroBajceps/libVescCan.git
+	branch = master

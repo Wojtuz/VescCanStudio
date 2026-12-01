@@ -9,7 +9,7 @@ use crate::store::{Key, Record};
 use crate::vesc::{self, Decoded, Field, MAX_FIELDS, Message};
 
 /// About 120 MB. The oldest samples of all signals go first.
-const CAPACITY: usize = 3_000_000;
+const CAPACITY: usize = 2_500_000;
 
 /// One field of one kind of frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -21,7 +21,7 @@ pub struct Signal {
 impl Signal {
     /// `None` for signals that cannot be charted, such as outdated saved ones.
     pub fn describe(&self) -> Option<(&'static Message, &'static Field)> {
-        let message = vesc::message(u8::try_from(self.key.id >> 8).ok()?)?;
+        let message = vesc::message(u8::try_from(self.key.id >> 8).ok()?, self.key.id as u8)?;
         let field = message.fields.get(self.field)?;
         field.is_numeric().then_some((message, field))
     }
@@ -283,6 +283,9 @@ mod tests {
         assert!(signal(0x917, 3).describe().is_none());
         assert!(signal(0xFF17, 0).describe().is_none());
         assert!(signal(0x10917, 0).describe().is_none());
+        assert!(signal(0x1F90, 3).describe().is_some());
+        assert!(signal(0x1F90, 4).describe().is_none(), "has special values");
+        assert!(signal(0x2101, 4).describe().is_none(), "removed from libVescCan");
         assert!(signal(0x2001, 0).describe().is_none(), "a choice is not a number");
     }
 }

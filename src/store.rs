@@ -61,7 +61,7 @@ pub enum Folder {
 
 impl Folder {
     pub fn of(header: Header) -> Self {
-        match vesc::message(header.command) {
+        match vesc::message(header.command, header.vesc_id) {
             Some(message) if message.is_status => Self::Status,
             Some(_) => Self::Command,
             None => Self::Unknown,
@@ -109,7 +109,7 @@ impl Filter {
         text.is_empty()
             || record.frame.id_hex().contains(&text)
             || header
-                .and_then(|h| vesc::message(h.command))
+                .and_then(|h| vesc::message(h.command, h.vesc_id))
                 .is_some_and(|message| message.name.contains(&text))
     }
 }
@@ -260,10 +260,10 @@ mod tests {
         let (rx, tx) = (Direction::Rx, Direction::Tx);
         let mut store = sample();
         assert_eq!((store.len(), store.rx, store.tx), (5, 4, 1));
-        // 33 (MUX_CONFIG_1) is a command whose number is above most statuses,
+        // 103 (SET_CONFIG) is a command whose number is above most statuses,
         // 63 is not defined, and the last ID is too large for libVescCan.
         for (direction, id) in
-            [(rx, 0x3F17), (rx, 0x2A17), (tx, 0x2117), (tx, 0x917), (rx, 0x1B05), (rx, 0x12345)]
+            [(rx, 0x3F17), (rx, 0x2A17), (tx, 0x6717), (tx, 0x917), (rx, 0x1B05), (rx, 0x12345)]
         {
             store.push(Instant::now(), direction, ext(id));
         }
@@ -280,7 +280,7 @@ mod tests {
         };
         let device_23 = [
             (23, Command, 0x117, tx),
-            (23, Command, 0x2117, tx),
+            (23, Command, 0x6717, tx),
             (23, Status, 0x917, rx),
             (23, Status, 0x917, tx),
             (23, Status, 0x2A17, rx),

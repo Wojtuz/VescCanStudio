@@ -6,12 +6,18 @@
  */
 #include <libVescCan/VESC.h>
 
-/* libVescCan reads the STATUS_9 voltage as signed although it is documented as
- * unsigned, so the upper half of its range comes back negative. Undo that. */
-static double unsigned16(double value, double scale)
-{
-    return value < 0 ? value + 65536.0 / scale : value;
-}
+/* Devices whose meaning of the generic frames is known. The library leaves
+ * those bytes opaque. Must match the constants in src/vesc.rs. */
+#define HOTSWAP_ID 0x92
+#define ANALOG_MUX_ID 0xA0
+
+#define HOTSWAP_CONTROL (VESC_HOTSWAP_CONFIG_MASK_LEFT_HS | VESC_HOTSWAP_CONFIG_MASK_CENTER_HS | \
+    VESC_HOTSWAP_CONFIG_MASK_RIGHT_HS | VESC_HOTSWAP_CONFIG_MASK_AUTO | VESC_HOTSWAP_CONFIG_MASK_S2)
+#define HOTSWAP_RESETS (VESC_HOTSWAP_CONFIG_MASK_RESET_LEFT | \
+    VESC_HOTSWAP_CONFIG_MASK_RESET_CENTER | VESC_HOTSWAP_CONFIG_MASK_RESET_RIGHT)
+#define HOTSWAP_RESETS_SHIFT 5
+#define GET(byte, mask, shift) (((byte) & (mask)) >> (shift))
+#define PUT(i, mask, shift) ((uint8_t)(((unsigned)in[i] << (shift)) & (mask)))
 
 #define DECODE(type, fn) type v; memset(&v, 0, sizeof v); if (!fn(&v, &raw)) return -1
 #define BEGIN(type) { type v; memset(&v, 0, sizeof v); v.vescID = id;
@@ -20,7 +26,7 @@ static double unsigned16(double value, double scale)
 #define U8(i) ((uint8_t)in[i])
 
 /* Returns the number of decoded fields, or -1. `data` must hold 8 bytes and
- * `out` 8 doubles. The caller has already validated the length. */
+ * `out` 10 doubles. The caller has already validated the length. */
 int vcs_decode(uint8_t command, uint8_t id, const uint8_t *data, uint8_t len, double *out)
 {
     VESC_RawFrame raw;
@@ -99,21 +105,65 @@ int vcs_decode(uint8_t command, uint8_t id, const uint8_t *data, uint8_t len, do
     }
     case VESC_COMMAND_STATUS_9: {
         DECODE(VESC_Status_9, VESC_convertRawToStatus9);
-        out[0] = unsigned16(v.voltage, VESC_SCALE_STATUS_9_VOLTAGE);
-        out[1] = v.current; out[2] = v.temperature; out[3] = v.charge;
-        out[4] = v.batteryStatus; out[5] = v.hotswapStatus;
-        return 6;
+        out[0] = v.voltage; out[1] = v.current; out[2] = v.temperature; out[3] = v.charge;
+        out[4] = v.minutesToTarget; out[5] = v.batteryStatus; out[6] = v.safetyStatus;
+        return 7;
     }
     case VESC_COMMAND_STATUS_10: {
         DECODE(VESC_Status_10, VESC_convertRawToStatus10);
         out[0] = v.communicationState; out[1] = v.controlMode;
         return 2;
     }
-    case VESC_COMMAND_MUX_CONFIG_1: {
-        DECODE(VESC_Mux_Config_1, VESC_convertRawToMuxConfig1);
-        out[0] = v.settings.state; out[1] = v.settings.mode;
-        out[2] = v.vtxConfig.power; out[3] = v.vtxConfig.band; out[4] = v.vtxConfig.channel;
-        return 5;
+    case VESC_COMMAND_SET_CONFIG: {
+        DECODE(VESC_SetConfig, VESC_convertRawToSetConfig);
+        if (id == HOTSWAP_ID) {
+            uint8_t flags = v.data[VESC_HOTSWAP_CONFIG_FLAGS_BYTE];
+            out[0] = flags & HOTSWAP_CONTROL;
+            out[1] = GET(flags, HOTSWAP_RESETS, HOTSWAP_RESETS_SHIFT);
+            out[2] = v.data[VESC_HOTSWAP_CONFIG_EFUSE_BYTE];
+            return 3;
+        }
+        if (id == ANALOG_MUX_ID) {
+            out[0] = v.data[0] & VESC_MUX_SETTINGS_STATE_MASK;
+            out[1] = GET(v.data[0], VESC_MUX_SETTINGS_MODE_MASK, VESC_MUX_SETTINGS_MODE_SHIFT);
+            out[2] = v.data[1] & VESC_MUX_VTX_POWER_MASK;
+            out[3] = GET(v.data[1], VESC_MUX_VTX_BAND_MASK, VESC_MUX_VTX_BAND_SHIFT);
+            out[4] = GET(v.data[1], VESC_MUX_VTX_CHANNEL_MASK, VESC_MUX_VTX_CHANNEL_SHIFT);
+            return 5;
+        }
+        out[0] = v.data[0]; out[1] = v.data[1];
+        return 2;
+    }
+    case VESC_COMMAND_STATUS_13: {
+        DECODE(VESC_Status_13, VESC_convertRawToStatus13);
+        if (id == HOTSWAP_ID) {
+            const uint8_t *d = v.data;
+            out[0] = d[VESC_HOTSWAP_STATUS_13_HS_BYTE];
+            out[1] = d[VESC_HOTSWAP_STATUS_13_EFUSE_BYTE];
+            out[2] = d[VESC_HOTSWAP_STATUS_13_RESISTOR_TEMP_BYTE];
+            out[3] = d[VESC_HOTSWAP_STATUS_13_LEFT_NUMBER_BYTE];
+            out[4] = d[VESC_HOTSWAP_STATUS_13_CENTER_NUMBER_BYTE];
+            out[5] = d[VESC_HOTSWAP_STATUS_13_RIGHT_NUMBER_BYTE];
+            out[6] = GET(d[VESC_HOTSWAP_CONTROLLER_STATE_BYTE],
+                VESC_HOTSWAP_CONTROLLER_STATE_MASK, VESC_HOTSWAP_CONTROLLER_STATE_SHIFT);
+            out[7] = GET(d[VESC_HOTSWAP_LEFT_STATE_BYTE],
+                VESC_HOTSWAP_LEFT_STATE_MASK, VESC_HOTSWAP_LEFT_STATE_SHIFT);
+            out[8] = GET(d[VESC_HOTSWAP_CENTER_STATE_BYTE],
+                VESC_HOTSWAP_CENTER_STATE_MASK, VESC_HOTSWAP_CENTER_STATE_SHIFT);
+            out[9] = GET(d[VESC_HOTSWAP_RIGHT_STATE_BYTE],
+                VESC_HOTSWAP_RIGHT_STATE_MASK, VESC_HOTSWAP_RIGHT_STATE_SHIFT);
+            return 10;
+        }
+        for (int i = 0; i < VESC_CAN_STATUS_13_DLEN; i++) out[i] = v.data[i];
+        return VESC_CAN_STATUS_13_DLEN;
+    }
+    case VESC_COMMAND_HEARTBEAT_STATUS: {
+        DECODE(VESC_Heartbeat_Status, VESC_convertRawToHeartbeatStatus);
+        uint8_t header = v.data[VESC_HEARTBEAT_HEADER_BYTE];
+        out[0] = header & VESC_HEARTBEAT_FLAGS_MASK;
+        out[1] = GET(header, VESC_HEARTBEAT_RESET_REASON_MASK, VESC_HEARTBEAT_RESET_REASON_SHIFT);
+        out[2] = v.data[VESC_HEARTBEAT_DEVICE_BYTE];
+        return 3;
     }
     case VESC_COMMAND_MUX_CAMSEL: {
         DECODE(VESC_Mux_CamSel, VESC_convertRawToMuxCamSel);
@@ -143,7 +193,7 @@ int vcs_decode(uint8_t command, uint8_t id, const uint8_t *data, uint8_t len, do
     }
 }
 
-/* Writes 8 bytes to `data` and returns the DLC, or -1. `in` must hold 8
+/* Writes 8 bytes to `data` and returns the DLC, or -1. `in` must hold 10
  * doubles; the caller has already range-checked them, because out-of-range
  * float to integer casts inside libVescCan are undefined behaviour. */
 int vcs_encode(uint8_t command, uint8_t id, const double *in, uint8_t *data)
@@ -207,29 +257,57 @@ int vcs_encode(uint8_t command, uint8_t id, const double *in, uint8_t *data)
         END(VESC_convertStatus8ToRaw);
     case VESC_COMMAND_STATUS_9:
         BEGIN(VESC_Status_9)
-        /* The encoder casts to int16_t, so pass the value that has the same
-         * 16-bit pattern as the requested unsigned voltage. Compare the same
-         * float product it casts: 32767 still fits, and wrapping it would
-         * give -32769, which does not. */
-        v.voltage = (float)(F(0) * (float)VESC_SCALE_STATUS_9_VOLTAGE >= 32768.0f
-                                ? in[0] - 65536.0 / VESC_SCALE_STATUS_9_VOLTAGE
-                                : in[0]);
-        v.current = F(1); v.temperature = F(2); v.charge = F(3);
-        v.batteryStatus = U8(4); v.hotswapStatus = U8(5);
+        v.voltage = F(0); v.current = F(1); v.temperature = F(2); v.charge = F(3);
+        v.minutesToTarget = U8(4); v.batteryStatus = U8(5); v.safetyStatus = U8(6);
         END(VESC_convertStatus9ToRaw);
     case VESC_COMMAND_STATUS_10:
         BEGIN(VESC_Status_10)
         v.communicationState = (VESC_Status_10_CommunicationState)(int)in[0];
         v.controlMode = (VESC_Status_10_controlMode_t)in[1];
         END(VESC_convertStatus10ToRaw);
-    case VESC_COMMAND_MUX_CONFIG_1:
-        BEGIN(VESC_Mux_Config_1)
-        v.settings.state = in[0] != 0;
-        v.settings.mode = (VESC_Mux_Config_1_Mode)(int)in[1];
-        v.vtxConfig.power = (VESC_Mux_Config_1_Power)(int)in[2];
-        v.vtxConfig.band = (VESC_Mux_Config_1_Band)(int)in[3];
-        v.vtxConfig.channel = U8(4);
-        END(VESC_convertMuxConfig1ToRaw);
+    case VESC_COMMAND_SET_CONFIG:
+        BEGIN(VESC_SetConfig)
+        if (id == HOTSWAP_ID) {
+            v.data[VESC_HOTSWAP_CONFIG_FLAGS_BYTE] =
+                PUT(0, HOTSWAP_CONTROL, 0) | PUT(1, HOTSWAP_RESETS, HOTSWAP_RESETS_SHIFT);
+            v.data[VESC_HOTSWAP_CONFIG_EFUSE_BYTE] = U8(2);
+        } else if (id == ANALOG_MUX_ID) {
+            v.data[0] = PUT(0, VESC_MUX_SETTINGS_STATE_MASK, 0)
+                | PUT(1, VESC_MUX_SETTINGS_MODE_MASK, VESC_MUX_SETTINGS_MODE_SHIFT);
+            v.data[1] = PUT(2, VESC_MUX_VTX_POWER_MASK, 0)
+                | PUT(3, VESC_MUX_VTX_BAND_MASK, VESC_MUX_VTX_BAND_SHIFT)
+                | PUT(4, VESC_MUX_VTX_CHANNEL_MASK, VESC_MUX_VTX_CHANNEL_SHIFT);
+        } else {
+            v.data[0] = U8(0); v.data[1] = U8(1);
+        }
+        END(VESC_convertSetConfigToRaw);
+    case VESC_COMMAND_STATUS_13:
+        BEGIN(VESC_Status_13)
+        if (id == HOTSWAP_ID) {
+            v.data[VESC_HOTSWAP_STATUS_13_HS_BYTE] = U8(0);
+            v.data[VESC_HOTSWAP_STATUS_13_EFUSE_BYTE] = U8(1);
+            v.data[VESC_HOTSWAP_STATUS_13_RESISTOR_TEMP_BYTE] = U8(2);
+            v.data[VESC_HOTSWAP_STATUS_13_LEFT_NUMBER_BYTE] = U8(3);
+            v.data[VESC_HOTSWAP_STATUS_13_CENTER_NUMBER_BYTE] = U8(4);
+            v.data[VESC_HOTSWAP_STATUS_13_RIGHT_NUMBER_BYTE] = U8(5);
+            v.data[VESC_HOTSWAP_CONTROLLER_STATE_BYTE] |=
+                PUT(6, VESC_HOTSWAP_CONTROLLER_STATE_MASK, VESC_HOTSWAP_CONTROLLER_STATE_SHIFT);
+            v.data[VESC_HOTSWAP_LEFT_STATE_BYTE] |=
+                PUT(7, VESC_HOTSWAP_LEFT_STATE_MASK, VESC_HOTSWAP_LEFT_STATE_SHIFT);
+            v.data[VESC_HOTSWAP_CENTER_STATE_BYTE] |=
+                PUT(8, VESC_HOTSWAP_CENTER_STATE_MASK, VESC_HOTSWAP_CENTER_STATE_SHIFT);
+            v.data[VESC_HOTSWAP_RIGHT_STATE_BYTE] |=
+                PUT(9, VESC_HOTSWAP_RIGHT_STATE_MASK, VESC_HOTSWAP_RIGHT_STATE_SHIFT);
+        } else {
+            for (int i = 0; i < VESC_CAN_STATUS_13_DLEN; i++) v.data[i] = U8(i);
+        }
+        END(VESC_convertStatus13ToRaw);
+    case VESC_COMMAND_HEARTBEAT_STATUS:
+        BEGIN(VESC_Heartbeat_Status)
+        v.data[VESC_HEARTBEAT_HEADER_BYTE] = PUT(0, VESC_HEARTBEAT_FLAGS_MASK, 0)
+            | PUT(1, VESC_HEARTBEAT_RESET_REASON_MASK, VESC_HEARTBEAT_RESET_REASON_SHIFT);
+        v.data[VESC_HEARTBEAT_DEVICE_BYTE] = U8(2);
+        END(VESC_convertHeartbeatStatusToRaw);
     case VESC_COMMAND_MUX_CAMSEL:
         BEGIN(VESC_Mux_CamSel)
         v.cameraSelect = U8(0);
@@ -237,9 +315,9 @@ int vcs_encode(uint8_t command, uint8_t id, const double *in, uint8_t *data)
     case VESC_COMMAND_MUX_STATUS:
         BEGIN(VESC_Mux_Status)
         v.settings.state = in[0] != 0;
-        v.settings.mode = (VESC_Mux_Config_1_Mode)(int)in[1];
-        v.vtxConfig.power = (VESC_Mux_Config_1_Power)(int)in[2];
-        v.vtxConfig.band = (VESC_Mux_Config_1_Band)(int)in[3];
+        v.settings.mode = (VESC_Mux_Mode)(int)in[1];
+        v.vtxConfig.power = (VESC_Mux_Power)(int)in[2];
+        v.vtxConfig.band = (VESC_Mux_Band)(int)in[3];
         v.vtxConfig.channel = U8(4);
         v.cameraSelect = U8(5); v.vtxTemp = F(6); v.boardTemp = F(7);
         END(VESC_convertMuxStatusToRaw);
