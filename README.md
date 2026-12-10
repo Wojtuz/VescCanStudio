@@ -1,41 +1,52 @@
-# LibVescCan Studio
+# VescCanStudio
 
-Program w stylu cangaroo, który odbiera i wysyła zarówno surowe ramki CAN, jak
-i ramki libVescCan. Obsługuje CANable z firmware **SLCAN** oraz
-**candleLight (gs_usb)**. Jest pisany pod Windows, Linux i macOS. Stan testów
-jest opisany [na końcu](#co-sprawdzono).
+VescCanStudio to program do podglądu i wysyłania ramek na magistrali CAN,
+przygotowany dla urządzeń komunikujących się protokołem libVescCan (sterowniki
+VESC, HotSwap, MUX i inne). Pokazuje ramki na żywo, zamienia je na nazwane
+wartości, rysuje ich wykresy i pozwala zbudować ramkę z formularza, a potem
+wysłać ją raz lub cyklicznie. Obsługuje też zwykłe, surowe ramki CAN.
+
+Działa z adapterem CANable z firmware **SLCAN** albo **candleLight (gs_usb)**,
+na Windows, Linux i macOS. Stan testów jest opisany [na końcu](#co-sprawdzono).
 
 Pomysły na zmiany są w [POMYSLY.md](POMYSLY.md), a informacje dla osoby
 przejmującej projekt w [HANDOFF.md](HANDOFF.md).
 
-Kodowanie i dekodowanie wykonuje oryginalna biblioteka libVescCan w C, wbudowana
-w program. Jest submodułem w `vendor/libVescCan`, w wersji z nowym HotSwapem
-(commit `9701bf5`). Pliki submodułu pozostają niezmienione. Podczas budowania
-`build.rs` poprawia odczyt liczb bez znaku w kopii nagłówków.
+## Na czym bazuje
+
+- **[libVescCan](https://github.com/AlvaroBajceps/libVescCan)** (licencja MIT).
+  Kodowanie i dekodowanie ramek wykonuje ta biblioteka w C, wbudowana
+  w program. Jest submodułem w `vendor/libVescCan`, w wersji z nowym HotSwapem
+  (commit `9701bf5`). Pliki submodułu pozostają niezmienione. Podczas
+  budowania `build.rs` poprawia odczyt liczb bez znaku w kopii nagłówków.
+- **[cangaroo](https://github.com/normaldotcom/cangaroo)** (fork
+  [HubertD/cangaroo](https://github.com/HubertD/cangaroo)) był inspiracją
+  układu okna i sposobu pracy. VescCanStudio napisano od nowa w Rust i nie
+  zawiera kodu cangaroo.
 
 ## Uruchamianie gotowych plików
 
 Gotowe pliki są lokalnie w `dist/`, którego nie ma w repozytorium. Nie wymagają
 instalacji. Sumy kontrolne są w `dist/SHA256SUMS.txt`.
 
-- **Windows (x64):** uruchom `windows-x64/libvesccan-studio.exe`. Plik nie jest
+- **Windows (x64):** uruchom `windows-x64/VescCanStudio.exe`. Plik nie jest
   podpisany, więc SmartScreen może pokazać ostrzeżenie. Nie wymaga Visual C++
   Redistributable.
 - **Linux (x86_64, glibc 2.28 lub nowsza):** przenieś na Linuksa
-  `libvesccan-studio-linux-x64.tar.gz`, a potem w folderze z tym plikiem:
+  `VescCanStudio-linux-x64.tar.gz`, a potem w folderze z tym plikiem:
 
   ```sh
-  tar xzf libvesccan-studio-linux-x64.tar.gz
-  ./libvesccan-studio
+  tar xzf VescCanStudio-linux-x64.tar.gz
+  ./VescCanStudio
   ```
 
 - **macOS (11 lub nowszy, Apple Silicon i Intel):** **tego pliku nie
   uruchomiono jeszcze na żadnym Macu.** Przenieś na Maca
-  `libvesccan-studio-macos-universal.tar.gz`, a potem w folderze z tym plikiem:
+  `VescCanStudio-macos-universal.tar.gz`, a potem w folderze z tym plikiem:
 
   ```sh
-  tar xzf libvesccan-studio-macos-universal.tar.gz
-  ./libvesccan-studio
+  tar xzf VescCanStudio-macos-universal.tar.gz
+  ./VescCanStudio
   ```
 
   Plik nie ma podpisu dewelopera Apple ani notaryzacji, więc macOS może go
@@ -63,7 +74,7 @@ git submodule update --init
 cargo run --release
 ```
 
-Gotowy program to jeden plik: `target/release/libvesccan-studio` (na
+Gotowy program to jeden plik: `target/release/VescCanStudio` (na
 Windowsie z końcówką `.exe`). Każdą wersję najprościej zbudować na docelowym systemie.
 
 ## Przygotowanie adaptera
@@ -115,7 +126,7 @@ O tym, czy adapter działa jako SLCAN, czy candleLight, decyduje wgrany firmware
   programowe:
 
   ```sh
-  LIBGL_ALWAYS_SOFTWARE=1 ./target/release/libvesccan-studio
+  LIBGL_ALWAYS_SOFTWARE=1 ./target/release/VescCanStudio
   ```
 
 ### macOS
@@ -225,8 +236,9 @@ zapisu do pliku. Limit to 2,5 mln ramek (ok. 120 MB na próbki); po jego
 przekroczeniu najstarsze są usuwane wcześniej. Punkty na wykresie łączy
 linia prosta, także wtedy, gdy przez jakiś czas nie było ramek.
 
-Ustawienia z czasów, gdy program nazywał się VESC CAN Studio, są kopiowane
-przy pierwszym uruchomieniu. Stary folder zostaje na miejscu.
+Ustawienia z czasów, gdy program nazywał się LibVescCan Studio lub VESC CAN
+Studio, są kopiowane przy pierwszym uruchomieniu. Stary folder zostaje na
+miejscu.
 
 ## Ograniczenia
 
@@ -265,3 +277,10 @@ symulacji, a na Linuksie także pseudoterminala zamiast portu szeregowego.
 
 Pierwsze próby na każdym systemie wykonaj przy odłączonym silniku. Zacznij od
 trybu **Tylko nasłuch**, a potem sprawdź wysyłanie.
+
+## Licencja
+
+VescCanStudio jest udostępniany na licencji MIT, patrz [LICENSE](LICENSE).
+Biblioteka libVescCan ma własną licencję MIT
+([vendor/libVescCan/LICENSE](vendor/libVescCan/LICENSE)). Pozostałe biblioteki
+wbudowane w program mają własne licencje. Ich listę zawiera `Cargo.lock`.

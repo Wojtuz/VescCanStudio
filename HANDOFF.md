@@ -6,7 +6,7 @@ w [POMYSLY.md](POMYSLY.md).
 
 ## Co to jest
 
-LibVescCan Studio to program w Rust (egui) w stylu cangaroo. Odbiera i wysyła
+VescCanStudio to program w Rust (egui) w stylu cangaroo. Odbiera i wysyła
 surowe ramki CAN i ramki libVescCan przez CANable ze SLCAN lub candleLightem.
 Jest pisany pod Windows, Linux i macOS.
 
@@ -45,19 +45,19 @@ Decyzje podjęte podczas pisania, które właściciel może zmienić:
 
 ## Repozytoria
 
-- **To repo** (`rust/`) zawiera tylko nowy program. Gałąź to `main`. W chwili
-  pierwszego commita nie było zdalnego repozytorium, a właściciel prosił, żeby
-  **jeszcze nigdzie nie pushować**. Przed pushem zapytaj o zgodę.
-- **Katalog nadrzędny to osobne repozytorium bez commitów.** Po usunięciu
-  starego kodu zostały w nim tylko `.git`, `LICENSE` i `rust/`. Komendy git
-  dla programu uruchamiaj w `rust/`. W katalogu nadrzędnym nie używaj
-  `git add .`, bo doda `rust/` tylko jako odnośnik do osobnego repo.
+- **To repo** leży bezpośrednio w katalogu `vesc-can-studio`. 2026-12-11
+  przeniesiono je tam z podkatalogu `rust/`, a dawne repo katalogu
+  nadrzędnego (jeden commit z `LICENSE`) trafiło do Kosza. Gałąź to `main`.
+  Właściciel sam wypycha repo na GitHuba. Nie pushuj bez jego zgody.
+- **Licencja:** MIT, plik `LICENSE`. README wymienia libVescCan i cangaroo,
+  na którym wzorowano program (bez kopiowania kodu, cangaroo jest na GPL-2.0).
 - **libVescCan** to submoduł `vendor/libVescCan` na commicie
   `9701bf5dcce2bc39d1050aa5d25d58877b54dff3` (gałąź `master`, po scaleniu
   [AlvaroBajceps/libVescCan#18](https://github.com/AlvaroBajceps/libVescCan/pull/18)).
   Nie zmieniaj jego plików. Pierwszy commit tego repo wskazuje jeszcze `5bf7b13`.
-- Katalogi `rust/` i nadrzędny zachowały stare nazwy. Zmieniła się nazwa
-  programu, pakietu i pliku wykonywalnego.
+- Program nazywa się **VescCanStudio** (plik wykonywalny `VescCanStudio`,
+  pakiet `vesc-can-studio`). Wcześniejsze nazwy to LibVescCan Studio
+  i VESC CAN Studio.
 
 ## Budowanie i sprawdzanie
 
@@ -151,8 +151,9 @@ a ramki pominięte po jego przekroczeniu są liczone.
 - **Duże wykresy:** z każdego odcinka zostają minimum i maksimum, żeby
   nie zniknęły krótkie skoki.
 - **Ustawienia:** ich folder zależy od nazwy w `src/main.rs`. Przy pierwszym
-  uruchomieniu program kopiuje `app.ron` z folderu „VESC CAN Studio”, jeśli nie
-  ma jeszcze nowych ustawień. Starych nie usuwa.
+  uruchomieniu program kopiuje `app.ron` z folderu „LibVescCan Studio”
+  albo „VESC CAN Studio”, jeśli nie ma jeszcze nowych ustawień. Starych nie
+  usuwa.
 - **Czcionka** nie ma niektórych znaków, np. „●” i „→”. Takie znaki przerywają
   testy interfejsu, a w programie są widoczne jako prostokąty.
 
@@ -197,5 +198,4 @@ zlinkowano Zigiem dla glibc 2.28. Przy kompilacji na inny system podawaj
 1. Test SLCAN i candleLight z prawdziwym CANable, najpierw w trybie
    „Tylko nasłuch”.
 2. Budowanie i uruchomienie na macOS i zwykłym Linuksie, najlepiej od razu w CI.
-3. Wybór licencji przez właściciela.
-4. Dalsze zmiany według [POMYSLY.md](POMYSLY.md).
+3. Dalsze zmiany według [POMYSLY.md](POMYSLY.md).

@@ -1,7 +1,14 @@
 [package]
-name = "libvesccan-studio"
+name = "vesc-can-studio"
 version = "0.1.0"
 edition = "2024"
+description = "CAN bus tool with native libVescCan frames, inspired by cangaroo"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "VescCanStudio"
+path = "src/main.rs"
 
 [dependencies]
 crossbeam-channel = "0.5.17"

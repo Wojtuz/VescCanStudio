@@ -12,19 +12,23 @@ mod vesc;
 
 use eframe::egui;
 
-const NAME: &str = "LibVescCan Studio";
-/// The name determines where the settings are stored.
-const OLD_NAME: &str = "VESC CAN Studio";
+const NAME: &str = "VescCanStudio";
+/// The name determines where the settings are stored. Newest first.
+const OLD_NAMES: [&str; 2] = ["LibVescCan Studio", "VESC CAN Studio"];
 
-/// Copies the settings saved under the old name, unless there are new ones.
+/// Copies the settings saved under an old name, unless there are new ones.
 fn copy_old_settings() -> Option<()> {
-    let old = eframe::storage_dir(OLD_NAME)?.join("app.ron");
     let dir = eframe::storage_dir(NAME)?;
     let new = dir.join("app.ron");
-    if old.exists() && !new.exists() {
-        std::fs::create_dir_all(dir).ok()?;
-        std::fs::copy(old, new).ok()?;
+    if new.exists() {
+        return Some(());
     }
+    let old = OLD_NAMES
+        .iter()
+        .filter_map(|name| Some(eframe::storage_dir(name)?.join("app.ron")))
+        .find(|old| old.exists())?;
+    std::fs::create_dir_all(dir).ok()?;
+    std::fs::copy(old, new).ok()?;
     Some(())
 }
 
