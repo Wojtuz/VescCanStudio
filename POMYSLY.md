@@ -86,6 +86,5 @@ Nakład: **S** to mała zmiana, **M** średnia, **L** duża.
    dekoduje losowe ramki.
 4. **Podział `src/app.rs` (S).** Wydzielenie drzewka i tabeli RAW. To
    największy plik w projekcie.
-5. **Licencja i lista bibliotek (S).** Nowe repo nie ma jeszcze pliku
-   `LICENSE`. Wybór należy do właściciela. Przed udostępnieniem gotowych plików
-   trzeba dołączyć informacje o licencjach bibliotek, w tym libVescCan (MIT).
+5. **Lista bibliotek (S).** Repo ma licencję MIT. Przed udostępnieniem
+   gotowych plików trzeba dołączyć informacje o licencjach bibliotek, w tym libVescCan (MIT).

@@ -5,6 +5,7 @@
  * the field order in src/vesc.rs.
  */
 #include <libVescCan/VESC.h>
+#include <math.h>
 
 /* Devices whose meaning of the generic frames is known. The library leaves
  * those bytes opaque. Must match the constants in src/vesc.rs. */
@@ -137,32 +138,28 @@ int vcs_decode(uint8_t command, uint8_t id, const uint8_t *data, uint8_t len, do
     case VESC_COMMAND_STATUS_13: {
         DECODE(VESC_Status_13, VESC_convertRawToStatus13);
         if (id == HOTSWAP_ID) {
-            const uint8_t *d = v.data;
-            out[0] = d[VESC_HOTSWAP_STATUS_13_HS_BYTE];
-            out[1] = d[VESC_HOTSWAP_STATUS_13_EFUSE_BYTE];
-            out[2] = d[VESC_HOTSWAP_STATUS_13_RESISTOR_TEMP_BYTE];
-            out[3] = d[VESC_HOTSWAP_STATUS_13_LEFT_NUMBER_BYTE];
-            out[4] = d[VESC_HOTSWAP_STATUS_13_CENTER_NUMBER_BYTE];
-            out[5] = d[VESC_HOTSWAP_STATUS_13_RIGHT_NUMBER_BYTE];
-            out[6] = GET(d[VESC_HOTSWAP_CONTROLLER_STATE_BYTE],
-                VESC_HOTSWAP_CONTROLLER_STATE_MASK, VESC_HOTSWAP_CONTROLLER_STATE_SHIFT);
-            out[7] = GET(d[VESC_HOTSWAP_LEFT_STATE_BYTE],
-                VESC_HOTSWAP_LEFT_STATE_MASK, VESC_HOTSWAP_LEFT_STATE_SHIFT);
-            out[8] = GET(d[VESC_HOTSWAP_CENTER_STATE_BYTE],
-                VESC_HOTSWAP_CENTER_STATE_MASK, VESC_HOTSWAP_CENTER_STATE_SHIFT);
-            out[9] = GET(d[VESC_HOTSWAP_RIGHT_STATE_BYTE],
-                VESC_HOTSWAP_RIGHT_STATE_MASK, VESC_HOTSWAP_RIGHT_STATE_SHIFT);
+            out[0] = v.hsStatus;
+            out[1] = v.efuseStatus;
+            /* NaN means no reading; Rust gets -128, which encodes back to it. */
+            out[2] = isnan(v.resistorTemperature) ? INT8_MIN : v.resistorTemperature;
+            out[3] = v.leftBatteryNumber;
+            out[4] = v.centerBatteryNumber;
+            out[5] = v.rightBatteryNumber;
+            out[6] = v.controllerState;
+            out[7] = v.leftBatteryState;
+            out[8] = v.centerBatteryState;
+            out[9] = v.rightBatteryState;
             return 10;
         }
-        for (int i = 0; i < VESC_CAN_STATUS_13_DLEN; i++) out[i] = v.data[i];
+        /* The library has checked the frame; other devices get the bytes as sent. */
+        for (int i = 0; i < VESC_CAN_STATUS_13_DLEN; i++) out[i] = data[i];
         return VESC_CAN_STATUS_13_DLEN;
     }
     case VESC_COMMAND_HEARTBEAT_STATUS: {
         DECODE(VESC_Heartbeat_Status, VESC_convertRawToHeartbeatStatus);
-        uint8_t header = v.data[VESC_HEARTBEAT_HEADER_BYTE];
-        out[0] = header & VESC_HEARTBEAT_FLAGS_MASK;
-        out[1] = GET(header, VESC_HEARTBEAT_RESET_REASON_MASK, VESC_HEARTBEAT_RESET_REASON_SHIFT);
-        out[2] = v.data[VESC_HEARTBEAT_DEVICE_BYTE];
+        out[0] = v.flags;
+        out[1] = v.resetReason;
+        out[2] = v.deviceStatus;
         return 3;
     }
     case VESC_COMMAND_MUX_CAMSEL: {
@@ -284,29 +281,39 @@ int vcs_encode(uint8_t command, uint8_t id, const double *in, uint8_t *data)
     case VESC_COMMAND_STATUS_13:
         BEGIN(VESC_Status_13)
         if (id == HOTSWAP_ID) {
-            v.data[VESC_HOTSWAP_STATUS_13_HS_BYTE] = U8(0);
-            v.data[VESC_HOTSWAP_STATUS_13_EFUSE_BYTE] = U8(1);
-            v.data[VESC_HOTSWAP_STATUS_13_RESISTOR_TEMP_BYTE] = U8(2);
-            v.data[VESC_HOTSWAP_STATUS_13_LEFT_NUMBER_BYTE] = U8(3);
-            v.data[VESC_HOTSWAP_STATUS_13_CENTER_NUMBER_BYTE] = U8(4);
-            v.data[VESC_HOTSWAP_STATUS_13_RIGHT_NUMBER_BYTE] = U8(5);
-            v.data[VESC_HOTSWAP_CONTROLLER_STATE_BYTE] |=
-                PUT(6, VESC_HOTSWAP_CONTROLLER_STATE_MASK, VESC_HOTSWAP_CONTROLLER_STATE_SHIFT);
-            v.data[VESC_HOTSWAP_LEFT_STATE_BYTE] |=
-                PUT(7, VESC_HOTSWAP_LEFT_STATE_MASK, VESC_HOTSWAP_LEFT_STATE_SHIFT);
-            v.data[VESC_HOTSWAP_CENTER_STATE_BYTE] |=
-                PUT(8, VESC_HOTSWAP_CENTER_STATE_MASK, VESC_HOTSWAP_CENTER_STATE_SHIFT);
-            v.data[VESC_HOTSWAP_RIGHT_STATE_BYTE] |=
-                PUT(9, VESC_HOTSWAP_RIGHT_STATE_MASK, VESC_HOTSWAP_RIGHT_STATE_SHIFT);
+            v.hsStatus = U8(0);
+            v.efuseStatus = U8(1);
+            v.resistorTemperature = F(2); /* -128 means no reading. */
+            v.leftBatteryNumber = U8(3);
+            v.centerBatteryNumber = U8(4);
+            v.rightBatteryNumber = U8(5);
+            v.controllerState = U8(6);
+            v.leftBatteryState = U8(7);
+            v.centerBatteryState = U8(8);
+            v.rightBatteryState = U8(9);
         } else {
-            for (int i = 0; i < VESC_CAN_STATUS_13_DLEN; i++) v.data[i] = U8(i);
+            /* Every byte value has a field value, so any 8 bytes go through. */
+            v.hsStatus = U8(VESC_HOTSWAP_STATUS_13_HS_BYTE);
+            v.efuseStatus = U8(VESC_HOTSWAP_STATUS_13_EFUSE_BYTE);
+            v.resistorTemperature = (int8_t)U8(VESC_HOTSWAP_STATUS_13_RESISTOR_TEMP_BYTE);
+            v.leftBatteryNumber = U8(VESC_HOTSWAP_STATUS_13_LEFT_NUMBER_BYTE);
+            v.centerBatteryNumber = U8(VESC_HOTSWAP_STATUS_13_CENTER_NUMBER_BYTE);
+            v.rightBatteryNumber = U8(VESC_HOTSWAP_STATUS_13_RIGHT_NUMBER_BYTE);
+            v.controllerState = GET(U8(VESC_HOTSWAP_CONTROLLER_STATE_BYTE),
+                VESC_HOTSWAP_CONTROLLER_STATE_MASK, VESC_HOTSWAP_CONTROLLER_STATE_SHIFT);
+            v.leftBatteryState = GET(U8(VESC_HOTSWAP_LEFT_STATE_BYTE),
+                VESC_HOTSWAP_LEFT_STATE_MASK, VESC_HOTSWAP_LEFT_STATE_SHIFT);
+            v.centerBatteryState = GET(U8(VESC_HOTSWAP_CENTER_STATE_BYTE),
+                VESC_HOTSWAP_CENTER_STATE_MASK, VESC_HOTSWAP_CENTER_STATE_SHIFT);
+            v.rightBatteryState = GET(U8(VESC_HOTSWAP_RIGHT_STATE_BYTE),
+                VESC_HOTSWAP_RIGHT_STATE_MASK, VESC_HOTSWAP_RIGHT_STATE_SHIFT);
         }
         END(VESC_convertStatus13ToRaw);
     case VESC_COMMAND_HEARTBEAT_STATUS:
         BEGIN(VESC_Heartbeat_Status)
-        v.data[VESC_HEARTBEAT_HEADER_BYTE] = PUT(0, VESC_HEARTBEAT_FLAGS_MASK, 0)
-            | PUT(1, VESC_HEARTBEAT_RESET_REASON_MASK, VESC_HEARTBEAT_RESET_REASON_SHIFT);
-        v.data[VESC_HEARTBEAT_DEVICE_BYTE] = U8(2);
+        v.flags = U8(0);
+        v.resetReason = (VESC_HeartbeatResetReason)(int)in[1];
+        v.deviceStatus = U8(2);
         END(VESC_convertHeartbeatStatusToRaw);
     case VESC_COMMAND_MUX_CAMSEL:
         BEGIN(VESC_Mux_CamSel)

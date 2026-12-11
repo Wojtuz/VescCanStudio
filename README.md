@@ -1,286 +1,263 @@
 # VescCanStudio
 
-VescCanStudio to program do podglądu i wysyłania ramek na magistrali CAN,
-przygotowany dla urządzeń komunikujących się protokołem libVescCan (sterowniki
-VESC, HotSwap, MUX i inne). Pokazuje ramki na żywo, zamienia je na nazwane
-wartości, rysuje ich wykresy i pozwala zbudować ramkę z formularza, a potem
-wysłać ją raz lub cyklicznie. Obsługuje też zwykłe, surowe ramki CAN.
+VescCanStudio is a tool for watching and sending frames on a CAN bus, made for
+devices that speak the libVescCan protocol (VESC controllers, HotSwap, MUX and
+others). It shows frames live, decodes them into named values, plots them, and
+lets you build a frame from a form and send it once or periodically. Plain raw
+CAN frames are supported too.
 
-Działa z adapterem CANable z firmware **SLCAN** albo **candleLight (gs_usb)**,
-na Windows, Linux i macOS. Stan testów jest opisany [na końcu](#co-sprawdzono).
+It works with a CANable adapter running **SLCAN** or **candleLight (gs_usb)**
+firmware, on Windows, Linux and macOS.
 
-Pomysły na zmiany są w [POMYSLY.md](POMYSLY.md), a informacje dla osoby
-przejmującej projekt w [HANDOFF.md](HANDOFF.md).
+The user interface is in Polish. In this README, Polish button and option
+names are given as they appear in the program, with an English explanation.
 
-## Na czym bazuje
+## Built on
 
-- **[libVescCan](https://github.com/AlvaroBajceps/libVescCan)** (licencja MIT).
-  Kodowanie i dekodowanie ramek wykonuje ta biblioteka w C, wbudowana
-  w program. Jest submodułem w `vendor/libVescCan`, w wersji z nowym HotSwapem
-  (commit `9701bf5`). Pliki submodułu pozostają niezmienione. Podczas
-  budowania `build.rs` poprawia odczyt liczb bez znaku w kopii nagłówków.
-- **[cangaroo](https://github.com/normaldotcom/cangaroo)** (fork
-  [HubertD/cangaroo](https://github.com/HubertD/cangaroo)) był inspiracją
-  układu okna i sposobu pracy. VescCanStudio napisano od nowa w Rust i nie
-  zawiera kodu cangaroo.
+- **[libVescCan](https://github.com/AlvaroBajceps/libVescCan)** (MIT license).
+  This C library does all the frame encoding and decoding and is built into the
+  program. It is a submodule in `vendor/libVescCan`, at commit `ec357df` from
+  [AlvaroBajceps/libVescCan#19](https://github.com/AlvaroBajceps/libVescCan/pull/19)
+  (named STATUS_13 and heartbeat fields, STATUS_9 current in 4 mA steps). The
+  submodule files are left unchanged. During the build, `build.rs` fixes the
+  reading of unsigned numbers in a copy of the headers.
+- **[cangaroo](https://github.com/normaldotcom/cangaroo)** (a fork of
+  [HubertD/cangaroo](https://github.com/HubertD/cangaroo)) inspired the window
+  layout and the way of working. VescCanStudio was written from scratch in Rust
+  and contains no cangaroo code.
 
-## Uruchamianie gotowych plików
+## Running the prebuilt files
 
-Gotowe pliki są lokalnie w `dist/`, którego nie ma w repozytorium. Nie wymagają
-instalacji. Sumy kontrolne są w `dist/SHA256SUMS.txt`.
+The prebuilt files are kept locally in `dist/`, which is not in the
+repository. They need no installation. Checksums are in `dist/SHA256SUMS.txt`.
 
-- **Windows (x64):** uruchom `windows-x64/VescCanStudio.exe`. Plik nie jest
-  podpisany, więc SmartScreen może pokazać ostrzeżenie. Nie wymaga Visual C++
+- **Windows (x64):** run `windows-x64/VescCanStudio.exe`. The file is not
+  signed, so SmartScreen may show a warning. It does not need the Visual C++
   Redistributable.
-- **Linux (x86_64, glibc 2.28 lub nowsza):** przenieś na Linuksa
-  `VescCanStudio-linux-x64.tar.gz`, a potem w folderze z tym plikiem:
+- **Linux (x86_64, glibc 2.28 or newer):** copy
+  `VescCanStudio-linux-x64.tar.gz` to the Linux machine, then in the folder
+  with that file:
 
   ```sh
   tar xzf VescCanStudio-linux-x64.tar.gz
   ./VescCanStudio
   ```
 
-- **macOS (11 lub nowszy, Apple Silicon i Intel):** **tego pliku nie
-  uruchomiono jeszcze na żadnym Macu.** Przenieś na Maca
-  `VescCanStudio-macos-universal.tar.gz`, a potem w folderze z tym plikiem:
+- **macOS (11 or newer, Apple Silicon and Intel):** **this file has not been
+  run on any Mac yet.** Copy `VescCanStudio-macos-universal.tar.gz` to the Mac,
+  then in the folder with that file:
 
   ```sh
   tar xzf VescCanStudio-macos-universal.tar.gz
   ./VescCanStudio
   ```
 
-  Plik nie ma podpisu dewelopera Apple ani notaryzacji, więc macOS może go
-  zablokować. Jeśli wiesz, skąd pochodzi plik, i mu ufasz, zezwól na
-  uruchomienie w ustawieniach prywatności i bezpieczeństwa. Jeśli program się
-  nie uruchomi, zbuduj go bezpośrednio na Macu.
+  The file has no Apple developer signature or notarization, so macOS may block
+  it. If you know where the file came from and trust it, allow it in Privacy &
+  Security settings. If the program does not start, build it on the Mac itself.
 
-Sterowniki i uprawnienia opisuje [sekcja o adapterach](#przygotowanie-adaptera).
+Drivers and permissions are described in the
+[adapter section](#preparing-the-adapter).
 
-## Budowanie
+### Preparing the adapter
 
-Potrzebne są aktualny [Rust](https://rustup.rs) (edycja 2024; sprawdzono z
-wersją 1.100.1) i kompilator C:
+The flashed firmware decides whether the adapter works as SLCAN or
+candleLight.
 
-| System | Kompilator C |
-|---|---|
-| Windows | Visual Studio Build Tools, składnik „Programowanie aplikacji klasycznych w C++” |
-| Linux | `gcc`, np. `sudo apt install build-essential` |
-| macOS | `xcode-select --install` |
+#### Windows
 
-W katalogu z plikiem `Cargo.toml`:
+- **SLCAN:** the adapter shows up as a COM port.
+- **candleLight:** the interface must use the WinUSB driver. If connecting
+  fails, close other programs that use the adapter. If that does not help, set
+  WinUSB with [Zadig](https://zadig.akeo.ie). Make sure the candleLight
+  interface is selected, because changing the driver of another device can
+  disable it.
 
-```sh
-git submodule update --init
-cargo run --release
-```
+#### Linux
 
-Gotowy program to jeden plik: `target/release/VescCanStudio` (na
-Windowsie z końcówką `.exe`). Każdą wersję najprościej zbudować na docelowym systemie.
-
-## Przygotowanie adaptera
-
-O tym, czy adapter działa jako SLCAN, czy candleLight, decyduje wgrany firmware.
-
-### Windows
-
-- **SLCAN:** adapter pojawia się jako port COM.
-- **candleLight:** interfejs musi używać sterownika WinUSB. Jeśli połączenie się
-  nie udaje, zamknij inne programy używające adaptera. Jeśli to nie pomoże,
-  ustaw WinUSB w programie [Zadig](https://zadig.akeo.ie). Upewnij się, że
-  wybrany jest interfejs candleLight, bo zmiana sterownika innego urządzenia
-  może je unieruchomić.
-
-### Linux
-
-- **SLCAN:** port to zwykle `/dev/ttyACM0`. Dodaj się do grupy `dialout`
-  (na Archu `uucp`), a potem wyloguj się i zaloguj ponownie:
+- **SLCAN:** the port is usually `/dev/ttyACM0`. Add yourself to the `dialout`
+  group (`uucp` on Arch), then log out and back in:
 
   ```sh
   sudo usermod -aG dialout "$USER"
   ```
 
-- **candleLight:** utwórz plik `/etc/udev/rules.d/70-candlelight.rules`:
+- **candleLight:** create the file `/etc/udev/rules.d/70-candlelight.rules`:
 
   ```
   SUBSYSTEM=="usb", ATTR{idVendor}=="1d50", ATTR{idProduct}=="606f", TAG+="uaccess"
   SUBSYSTEM=="usb", ATTR{idVendor}=="1209", ATTR{idProduct}=="2323", TAG+="uaccess"
   ```
 
-  Wczytaj reguły, a potem odłącz i podłącz adapter:
+  Reload the rules, then unplug and replug the adapter:
 
   ```sh
   sudo udevadm control --reload
   ```
 
-  Dla innego obsługiwanego adaptera dopisz jego identyfikatory. Pełna lista jest
-  w `KNOWN_IDS` w `src/can/gsusb.rs`.
+  For another supported adapter, add its IDs. The full list is in
+  `KNOWN_IDS` in `src/can/gsusb.rs`.
 
-  Program korzysta z adaptera bezpośrednio przez USB. Na czas połączenia odłącza
-  sterownik `gs_usb`, więc interfejs `canX` **znika**. Przy rozłączeniu oddaje
-  adapter sterownikowi. Interfejs `canX` trzeba potem ponownie skonfigurować
-  i włączyć.
+  The program talks to the adapter directly over USB. While connected it
+  detaches the `gs_usb` driver, so the `canX` interface **disappears**. On
+  disconnect it hands the adapter back to the driver. The `canX` interface then
+  has to be configured and brought up again.
 
-- **Okno:** na X11 potrzebna jest biblioteka `libxkbcommon-x11` (Debian/Ubuntu:
-  `sudo apt install libxkbcommon-x11-0`). Jeśli program kończy się błędem
-  grafiki lub połączenia z Waylandem (tak było w WSLg), włącz renderowanie
-  programowe:
+- **Window:** X11 needs the `libxkbcommon-x11` library (Debian/Ubuntu:
+  `sudo apt install libxkbcommon-x11-0`). If the program exits with a graphics
+  or Wayland connection error (as happened in WSLg), turn on software
+  rendering:
 
   ```sh
   LIBGL_ALWAYS_SOFTWARE=1 ./target/release/VescCanStudio
   ```
 
-### macOS
+#### macOS
 
-- **SLCAN:** wybierz port `/dev/cu.*`. Porty `/dev/tty.*` są ukryte, bo ich
-  otwarcie może czekać na sygnał z urządzenia.
-- **candleLight:** program łączy się bezpośrednio przez USB. Nie przewiduję
-  potrzeby instalowania sterownika, ale nie sprawdzono tego na Macu.
+- **SLCAN:** choose a `/dev/cu.*` port. `/dev/tty.*` ports are hidden, because
+  opening them can wait for a signal from the device.
+- **candleLight:** the program connects directly over USB. No driver should be
+  needed, but this has not been checked on a Mac.
 
-## Obsługa
+## Usage
 
-1. Wybierz adapter i bitrate, a potem kliknij **Połącz**. Jeśli adaptera nie ma
-   na liście, kliknij **Odśwież**. Do wypróbowania programu bez sprzętu służy
-   tryb demo.
-2. **Tylko nasłuch** oznacza, że adapter nie nadaje i nie potwierdza ramek (ACK).
-   Jeśli na magistrali nie ma innego aktywnego węzła, nikt nie potwierdzi ramek.
-3. Lewa sekcja pokazuje surowe ramki: **Header, Typ, DLC i Payload**. Prawa
-   to drzewko ramek libVescCan na żywo: urządzenia według VESC ID, w każdym
-   foldery **Command** i **Status**, a w nich ramki według numeru komendy.
-   Ramki z komendą nieznaną libVescCan są w folderze **Nieznane**. Puste
-   foldery są ukryte. Ramki TX są pod urządzeniem, do którego zostały wysłane.
-   Kliknięcie wiersza urządzenia lub folderu zwija go albo rozwija.
-   Zaznaczenie jest wspólne dla obu sekcji. Kliknięcie **VESC ID** (nagłówka
-   kolumny lub samej liczby) tylko przełącza całą kolumnę między zapisem
-   dziesiętnym a `0xXX`. Filtr VESC ID przyjmuje oba zapisy.
-4. **Kolejno** i **Według ID** dotyczą tylko sekcji RAW: pierwsze pokazuje
-   historię, drugie grupuje ramki. **Pauza** zatrzymuje cały widok, ale odbiór
-   trwa dalej.
-5. Na dole można złożyć ramkę libVescCan lub RAW i zobaczyć, co zostanie
-   wysłane. **Wyślij raz** wysyła ją jednorazowo. Po **Dodaj do listy** można
-   włączyć **Cyklicznie** (co najmniej 5 ms).
-6. **STOP nadawania** lub **Esc** zatrzymuje wszystkie wysyłki cykliczne. Po
-   uruchomieniu programu żadna nie włącza się sama.
+1. Choose the adapter and bitrate, then click **Połącz** (Connect). If the
+   adapter is not listed, click **Odśwież** (Refresh). Demo mode lets you try
+   the program without hardware.
+2. **Tylko nasłuch** (listen only) means the adapter neither transmits nor
+   acknowledges frames (ACK). If there is no other active node on the bus,
+   nobody will acknowledge frames.
+3. The left section shows raw frames: **Header, Typ (type), DLC and Payload**.
+   The right one is a live tree of libVescCan frames: devices by VESC ID, each
+   with **Command** and **Status** folders, and frames inside them by command
+   number. Frames with a command unknown to libVescCan are in the **Nieznane**
+   (unknown) folder. Empty folders are hidden. TX frames are listed under the
+   device they were sent to. Clicking a device or folder row collapses or
+   expands it. The selection is shared by both sections. Clicking **VESC ID**
+   (the column header or the number itself) only switches the whole column
+   between decimal and `0xXX`. The VESC ID filter accepts both forms.
+4. **Kolejno** (in order) and **Według ID** (by ID) only apply to the RAW
+   section: the first shows the history, the second groups frames. **Pauza**
+   (pause) freezes the whole view, but reception continues.
+5. At the bottom you can build a libVescCan or RAW frame and see what will be
+   sent. **Wyślij raz** (send once) sends it a single time. After **Dodaj do
+   listy** (add to list) you can turn on **Cyklicznie** (periodic, at least
+   5 ms).
+6. **STOP nadawania** (stop transmitting) or **Esc** stops all periodic
+   transmissions. None of them starts by itself when the program starts.
 
-> **STOP nie jest wyłącznikiem bezpieczeństwa.** Nie wysyła do silnika polecenia
-> zatrzymania. W SLCAN nie usuwa też ramek, które adapter już przyjął, i mogą one
-> jeszcze trafić na magistralę. Przy próbach z silnikiem miej osobny, sprzętowy
-> sposób odcięcia zasilania.
+> **STOP is not a safety switch.** It does not send a stop command to the
+> motor. In SLCAN it also does not remove frames the adapter has already
+> accepted, and those can still reach the bus. When testing with a motor, have
+> a separate hardware way to cut the power.
 
-Ustawienie CubeMars dla SET_POS dzieli wysyłaną wartość przez 100. Włączaj je
-tylko dla sterowników, które tego wymagają.
+The CubeMars option for SET_POS divides the sent value by 100. Only turn it on
+for controllers that need it.
 
-### HotSwap, SET_CONFIG i ramki zależne od urządzenia
+### HotSwap, SET_CONFIG and device-dependent frames
 
-Znaczenie bajtów niektórych ramek zależy od VESC ID. Dla innych ID niż podane
-program pokazuje surowe bajty i nie zgaduje ich znaczenia:
+The meaning of some frames' bytes depends on the VESC ID. For IDs other than
+those listed, the program shows the raw bytes and does not guess their
+meaning:
 
-| Ramka | Rozpoznawane urządzenia |
+| Frame | Recognized devices |
 |---|---|
 | `SET_CONFIG` (103) | HotSwap (`0x92`), Analog MUX (`0xA0`) |
 | `STATUS_13` (43) | HotSwap (`0x92`) |
-| `HEARTBEAT_STATUS` (235) | pierwszy bajt jest wspólny dla wszystkich, drugi tylko dla HotSwap (`0x92`) |
+| `HEARTBEAT_STATUS` (235) | the first byte is common to all, the second only for HotSwap (`0x92`) |
 
-- `STATUS_9` ma nowy układ i **nie jest zgodny ze starszym firmware**. Takie
-  ramki mają ten sam numer i długość, więc program nie zawsze może je odróżnić
-  i może pokazać błędne wartości.
-- `MUX_CONFIG_1` (33) nie ma już w libVescCan. Analog MUX ustawia się przez
-  `SET_CONFIG`. Zapisana wcześniej ramka 33 nie zostanie wysłana.
-- Czasu do celu i numerów baterii nie ma na wykresach, bo niektóre ich wartości
-  mają specjalne znaczenie, np. „brak danych”.
-- Ramka o dobrej długości, której zawartość odrzuca libVescCan (np. naładowanie
-  powyżej 100%), ma w drzewku dopisek „złe dane”.
+- `STATUS_9` has a new layout and **is not compatible with older firmware**.
+  Such frames have the same number and length, so the program cannot always
+  tell them apart and may show wrong values.
+- `MUX_CONFIG_1` (33) is no longer in libVescCan. The Analog MUX is configured
+  with `SET_CONFIG`. A previously saved frame 33 will not be sent.
+- Time to target and battery numbers are not plotted, because some of their
+  values have a special meaning, e.g. "no data".
+- A frame of the right length whose contents libVescCan rejects (e.g. a charge
+  above 100%) is marked "złe dane" (bad data) in the tree.
 
-> **`SET_CONFIG` ustawia cały stan urządzenia, a nie jedną opcję.** Stan zostaje
-> aktywny bez limitu czasu, także po STOP i rozłączeniu. W HotSwapie z rezystorami
-> wyłączenie AUTO i wszystkich HS może odciąć zasilanie. Dlatego przed wysłaniem
-> z formularza libVescCan trzeba zaznaczyć potwierdzenie. Zmiana ramki lub
-> VESC ID je usuwa, a ramka dodana do listy je zachowuje. **Ramki RAW nie
-> wymagają potwierdzenia.**
+> **`SET_CONFIG` sets the whole device state, not one option.** The state stays
+> active with no time limit, also after STOP and disconnecting, and a wrong
+> setting can cut the power. That is why a confirmation has to be ticked before
+> sending from the libVescCan form.
+> Changing the frame or the VESC ID clears it, and a frame added to the list
+> keeps it. **RAW frames need no confirmation.**
 
-Reset baterii działa tylko przy zmianie bitu z 0 na 1, więc wysyłanie cykliczne
-tej samej wartości go nie powtarza. Przed kolejnym resetem trzeba wysłać 0 w tym
-bicie, a pozostałe ustawienia zostawić bez zmian.
+### Values and charts
 
-### Opisy flag
+Clicking a frame in any table opens the **Szczegóły** (details) panel: the
+header breakdown, the payload, all values and charts of the numeric variables.
+**Zamknij** (close) hides the panel.
 
-W formularzu każda flaga ma obok nazwy krótki opis. Można kliknąć także sam opis.
-W **Szczegółach** opisy są przy aktywnych flagach, pod pozostałymi wartościami.
-Opisy pochodzą z README libVescCan. Dla `STATUS_10` biblioteka podaje tylko
-nazwy, więc opisy są ich tłumaczeniem.
+- After clicking a frame in the tree or in the RAW **Według ID** view, the
+  values update live. In the RAW **Kolejno** view the panel shows the clicked
+  frame, and an amber line marks it on its charts. **Pokaż najnowszą** (show
+  latest) switches back to live values.
+- **Wykres** (chart) chooses what to plot. The choice applies to that kind of
+  frame and is shared by all VESC IDs. Each variable has its own chart, and all
+  share a time axis, the same as the "Czas s" (time, s) column.
+- **Przypnij** (pin) keeps a chart visible after you click another frame. This
+  lets you compare e.g. the current of two motors, or a command with its
+  response.
+- **Czas zapisu** (recording time, from 10 s to 1 h, default 1 min) sets how
+  much data to keep. All correctly decoded libVescCan frames are recorded,
+  including those that were not clicked and those hidden by the filter. After
+  lengthening the time, data removed earlier does not come back; shortening it
+  removes older data right away.
+- Dragging pans the charts, Ctrl + wheel zooms them, and a double click or
+  **Cały zapis** (whole recording) returns to the live view. **Pauza** freezes
+  the charts too.
 
-### Wartości i wykresy
+The chosen charts and recording time are remembered, but **the data itself is
+only in memory** and is lost when the program closes or you click **Wyczyść**
+(clear). There is no saving to a file. The limit is 2.5 million samples (about
+120 MB); beyond it the oldest are removed earlier. Points on a chart are
+joined by a straight line, also when no frames arrived for a while.
 
-Kliknięcie ramki w dowolnej tabeli otwiera panel **Szczegóły**: rozbiór
-nagłówka, payload, wszystkie wartości i wykresy zmiennych liczbowych.
-**Zamknij** chowa panel.
+Settings from when the program was called LibVescCan Studio or VESC CAN Studio
+are copied on the first start. The old folder stays in place.
 
-- Po kliknięciu ramki w drzewku lub w widoku RAW **Według ID** wartości
-  zmieniają się na bieżąco. W widoku RAW **Kolejno** panel pokazuje klikniętą
-  ramkę, a bursztynowa linia zaznacza ją na jej wykresach. **Pokaż najnowszą**
-  włącza wartości na bieżąco.
-- **Wykres** wybiera dane do narysowania. Wybór dotyczy danego rodzaju ramki
-  i jest wspólny dla wszystkich VESC ID. Każda zmienna ma osobny wykres,
-  a wszystkie mają wspólną oś czasu, taką samą jak kolumna „Czas s”.
-- **Przypnij** zostawia wykres widoczny po kliknięciu innej ramki. Można tak
-  porównać np. prąd dwóch silników albo polecenie z odpowiedzią.
-- **Czas zapisu** (od 10 s do 1 h, domyślnie 1 min) określa, ile danych
-  zachować. Zapisywane są wszystkie poprawnie zdekodowane ramki libVescCan,
-  także te, których nie kliknięto i które ukrywa filtr. Po wydłużeniu czasu
-  wcześniej usunięte dane nie wracają, a skrócenie od razu usuwa starsze.
-- Przeciąganie przesuwa wykresy, Ctrl + kółko je przybliża, a dwuklik lub
-  **Cały zapis** wraca do widoku na bieżąco. **Pauza** zatrzymuje też wykresy.
+## Limitations
 
-Wybrane wykresy i czas zapisu są zapamiętywane, ale **same dane są tylko
-w pamięci** i znikają po zamknięciu programu lub kliknięciu **Wyczyść**. Nie ma
-zapisu do pliku. Limit to 2,5 mln ramek (ok. 120 MB na próbki); po jego
-przekroczeniu najstarsze są usuwane wcześniej. Punkty na wykresie łączy
-linia prosta, także wtedy, gdy przez jakiś czas nie było ramek.
+- Only classic CAN (up to 8 bytes) is supported, no CAN FD.
+- One connection at a time. SocketCAN is not supported.
+- With candleLight a TX row appears after the adapter confirms the frame. With
+  SLCAN it only means the frame **was handed to the adapter**, not that it
+  reached the bus.
+- Frame times are measured by the computer, not the adapter. They are not
+  suitable for precise interval measurements.
+- The history holds 100,000 frames. When the program cannot keep up with
+  reception, some frames may be dropped. Frames dropped by the program are
+  counted.
+- There is no recording to a file.
+- **No adapter has been tested on real hardware yet, and the macOS build has
+  never been run on a Mac.** Do the first trials with the motor disconnected,
+  starting in **Tylko nasłuch** (listen only) mode.
 
-Ustawienia z czasów, gdy program nazywał się LibVescCan Studio lub VESC CAN
-Studio, są kopiowane przy pierwszym uruchomieniu. Stary folder zostaje na
-miejscu.
+## Building
 
-## Ograniczenia
+You need a current [Rust](https://rustup.rs) (2024 edition; tested with
+1.100.1) and a C compiler:
 
-- Obsługiwany jest tylko klasyczny CAN (do 8 bajtów), bez CAN FD.
-- Jednocześnie działa jedno połączenie. Program nie obsługuje SocketCAN.
-- W candleLight wiersz TX pojawia się po potwierdzeniu ramki przez adapter.
-  W SLCAN oznacza tylko, że ramkę **przekazano adapterowi**, a nie że trafiła
-  na magistralę.
-- Czas ramek mierzy komputer, nie adapter. Nie nadaje się do dokładnych
-  pomiarów odstępów.
-- Historia mieści 100 000 ramek. Gdy program nie nadąża z odbiorem, część ramek
-  może zostać pominięta. Pominięte przez program są liczone.
-- Nie ma nagrywania do pliku.
+| System | C compiler |
+|---|---|
+| Windows | Visual Studio Build Tools, the "Desktop development with C++" workload |
+| Linux | `gcc`, e.g. `sudo apt install build-essential` |
+| macOS | `xcode-select --install` |
 
-## Testy
+In the folder with `Cargo.toml`:
 
 ```sh
-cargo test
-cargo clippy --all-targets
+git submodule update --init
+cargo run --release
 ```
 
-`cargo test screenshots -- --ignored` zapisuje obrazy interfejsu w
-`target/screenshots/`.
+The finished program is a single file: `target/release/VescCanStudio` (with
+`.exe` on Windows). Each version is easiest to build on its target system.
 
-## Co sprawdzono
+## License
 
-**Żadnego adaptera nie sprawdzono na prawdziwym sprzęcie, na żadnym systemie.**
-Obsługa SLCAN powstała na podstawie kodu firmware CANable. Testy używają
-symulacji, a na Linuksie także pseudoterminala zamiast portu szeregowego.
-
-| System | Wynik |
-|---|---|
-| Windows 11 | Testy i clippy przechodzą, wersja release się buduje, uruchamia i poprawnie zamyka. |
-| Linux (Ubuntu 24.04 w WSL2) | Testy przechodzą w wersjach debug i release zbudowanych na Windowsie. Na Waylandzie z renderowaniem programowym wcześniejsza wersja programu działała przez całą 6-sekundową próbę. Z domyślnymi ustawieniami grafiki w WSLg wersja debug się nie uruchomiła i nie ustalono przyczyny, ale obecny gotowy plik release działał z nimi przez pełne 8 s w 3 z 3 prób, a z renderowaniem programowym w 2 z 2. Poprzedni plik (z 2026-12-01) w 3 z 7 prób z ustawieniami domyślnymi zamknął się wcześniej z kodem 0. Nie ustalono dlaczego i później to się nie powtórzyło. X11, natywnego Linuksa i budowania na Linuksie nie sprawdzono. |
-| macOS (Apple Silicon i Intel) | Uniwersalny plik zlinkowano na Windowsie bez SDK Apple. Sprawdzono jego strukturę, a w części dla Apple Silicon także podpis. Programu nie uruchomiono i nie wykonano testów na Macu. |
-
-Pierwsze próby na każdym systemie wykonaj przy odłączonym silniku. Zacznij od
-trybu **Tylko nasłuch**, a potem sprawdź wysyłanie.
-
-## Licencja
-
-VescCanStudio jest udostępniany na licencji MIT, patrz [LICENSE](LICENSE).
-Biblioteka libVescCan ma własną licencję MIT
-([vendor/libVescCan/LICENSE](vendor/libVescCan/LICENSE)). Pozostałe biblioteki
-wbudowane w program mają własne licencje. Ich listę zawiera `Cargo.lock`.
+VescCanStudio is released under the MIT license, see [LICENSE](LICENSE).
+The libVescCan library has its own MIT license
+([vendor/libVescCan/LICENSE](vendor/libVescCan/LICENSE)). Other libraries built
+into the program have their own licenses. `Cargo.lock` lists them.

@@ -23,10 +23,11 @@ pub enum Kind {
     /// A raw byte without a known meaning.
     Hex,
     /// Whole numbers up to `last`, apart from the listed values, which mean
-    /// something else. That is why these cannot be charted.
+    /// something else. That is why these cannot be charted. The last listed
+    /// value means "no data" and is what a new form starts with.
     Coded {
-        last: u8,
-        special: &'static [(u8, &'static str)],
+        last: i16,
+        special: &'static [(i16, &'static str)],
     },
     Choice(&'static [&'static str]),
     /// Name and meaning of each bit, from the lowest.
@@ -271,7 +272,7 @@ pub static MESSAGES: &[Message] = &[
             // The first four keep their old places, which saved chart
             // choices refer to.
             real("Napięcie", "V", 0.0, 25.5, 1),
-            real("Prąd", "A", -32.768, 32.767, 3),
+            real("Prąd", "A", -131.072, 131.068, 3),
             real("Temp.", "°C", -128.0, 127.0, 0),
             real("Naładowanie", "%", 0.0, 100.0, 0),
             Field {
@@ -422,7 +423,13 @@ pub static MESSAGES: &[Message] = &[
         &[
             flags("Stan HotSwap", 255.0, HOTSWAP_FLAGS),
             hex("Status eFuse"),
-            hex("Temp. rezystorów"),
+            Field {
+                label: "Temp. rezystorów",
+                unit: "°C",
+                min: -128.0,
+                max: 127.0,
+                kind: Kind::Coded { last: 127, special: &[(-128, "brak danych")] },
+            },
             battery_number("Nr lewej baterii"),
             battery_number("Nr środkowej baterii"),
             battery_number("Nr prawej baterii"),
@@ -445,8 +452,8 @@ pub static MESSAGES: &[Message] = &[
     .only_for(HOTSWAP)
     .exact()
     .note(
-        "Układ dla HotSwap. libVescCan nie określa jeszcze kodowania statusu eFuse ani \
-         temperatury rezystorów, więc te bajty są surowe.",
+        "Układ dla HotSwap. libVescCan nie określa jeszcze kodowania statusu eFuse, więc \
+         ten bajt jest surowy.",
     ),
     status(235, "HEARTBEAT_STATUS", 2, &[HEALTH, RESET_REASON, hex("Bajt urządzenia")])
         .exact()
@@ -494,10 +501,11 @@ const BATTERY_STATES: &[&str] = &[
     "WAITING_FOR_VOLTAGE",
     "CONNECTED",
     "FAULTED",
+    "PERMANENT_FAILURE",
 ];
 
 const fn battery_number(label: &'static str) -> Field {
-    let special: &[(u8, &str)] = &[(0, "zarezerwowane (0)"), (255, "brak danych")];
+    let special: &[(i16, &str)] = &[(0, "zarezerwowane (0)"), (255, "brak danych")];
     Field { label, unit: "", min: 0.0, max: 255.0, kind: Kind::Coded { last: 15, special } }
 }
 
@@ -517,7 +525,7 @@ impl Field {
     pub fn initial(&self) -> f64 {
         match self.kind {
             // Not a measurement that nobody has made.
-            Kind::Coded { .. } => self.max,
+            Kind::Coded { special, .. } => special.last().map_or(self.max, |s| f64::from(s.0)),
             _ => 0f64.clamp(self.min, self.max),
         }
     }
@@ -768,19 +776,38 @@ mod tests {
     #[test]
     fn battery_status_matches_libvesccan() {
         let status = message(31, 0x90).unwrap();
-        let input = [23.64, -1.25, -12.8, 67.9, 255.0, 255.0, 165.0];
+        let input = [23.64, -5.0, -12.8, 67.9, 255.0, 255.0, 165.0];
         let frame = encode(status, 0x90, &input).unwrap();
         assert_eq!(frame.id, 0x1F90);
         assert_eq!(frame.payload(), [236, 67, 0xFB, 0x1E, 0xF4, 255, 255, 165]);
         let got = values(&frame);
-        for (got, want) in got.iter().zip([23.6, -1.25, -12.0, 67.0, 255.0, 255.0, 165.0]) {
+        for (got, want) in got.iter().zip([23.6, -5.0, -12.0, 67.0, 255.0, 255.0, 165.0]) {
             assert!((got - want).abs() < 1e-5, "{got} != {want}");
         }
         // The most negative current is valid too.
         let lowest = CanFrame::data(0x1F91, true, &[255, 100, 0x80, 0, 0x80, 0, 0, 0]).unwrap();
         let got = values(&lowest);
-        assert!((got[0] - 25.5).abs() < 1e-5 && (got[1] + 32.768).abs() < 1e-5);
-        assert_eq!(encode(status, 0x91, &[25.5, -32.768, -128., 100., 0., 0., 0.]), Ok(lowest));
+        assert!((got[0] - 25.5).abs() < 1e-5 && (got[1] + 131.072).abs() < 1e-5);
+        assert_eq!(encode(status, 0x91, &[25.5, -131.072, -128., 100., 0., 0., 0.]), Ok(lowest));
+        let highest = CanFrame::data(0x1F91, true, &[0, 0, 0x7F, 0xFF, 0, 0, 0, 0]).unwrap();
+        assert_eq!(encode(status, 0x91, &[0., 131.068, 0., 0., 0., 0., 0.]), Ok(highest));
+    }
+
+    /// libVescCan now only knows the HotSwap fields, and other devices must
+    /// still get every byte through unchanged.
+    #[test]
+    fn other_devices_keep_raw_status_13_bytes() {
+        let layout = message(43, 0x91).unwrap();
+        for byte in 0..=255u8 {
+            let payload = [byte, !byte, byte, 3, byte, 0, byte, !byte];
+            let input: Vec<f64> = payload.iter().map(|&b| f64::from(b)).collect();
+            let frame = encode(layout, 0x91, &input).unwrap();
+            assert_eq!(frame.payload(), payload);
+            assert_eq!(values(&frame), input);
+        }
+        // A reserved reset reason is shown as unknown, not rejected.
+        let heartbeat = CanFrame::data(0xEB5A, true, &[0xE1, 0x42]).unwrap();
+        assert_eq!(values(&heartbeat), [1., 7., 66.]);
     }
 
     #[test]
@@ -806,17 +833,17 @@ mod tests {
         );
         assert_eq!(payload(0x91, &[24., 5.]), (0x6791, vec![24, 5]));
 
-        let state = CanFrame::data(0x2B92, true, &[0x49, 7, 8, 1, 255, 0, 0x64, 0xF3]).unwrap();
-        assert_eq!(values(&state), [73., 7., 8., 1., 255., 0., 4., 6., 3., 15.]);
+        let state = CanFrame::data(0x2B92, true, &[0x49, 7, 0xFE, 1, 255, 0, 0x84, 0xF3]).unwrap();
+        assert_eq!(values(&state), [73., 7., -2., 1., 255., 0., 4., 8., 3., 15.]);
         let text = decode(&state).summary();
         for part in [
             "left_HS | AUTO | RESISTORS_PRESENT",
-            "Temp. rezystorów: 0x08",
+            "Temp. rezystorów: -2 °C",
             "Nr lewej baterii: 1 ",
             "Nr środkowej baterii: brak danych",
             "Nr prawej baterii: zarezerwowane (0)",
             "Sterownik: AUTO_RUNNING",
-            "Lewa bateria: CONNECTED",
+            "Lewa bateria: PERMANENT_FAILURE",
             "Środkowa bateria: ELIGIBLE",
             "Prawa bateria: nieznane (15)",
         ] {
@@ -825,9 +852,11 @@ mod tests {
         let encoded = encode(
             message(43, HOTSWAP).unwrap(),
             HOTSWAP,
-            &[73., 7., 8., 1., 255., 0., 4., 6., 3., 7.],
+            &[73., 7., -128., 1., 255., 0., 4., 6., 3., 7.],
         );
-        assert_eq!(encoded.unwrap().payload(), [0x49, 7, 8, 1, 255, 0, 0x64, 0x73]);
+        assert_eq!(encoded.unwrap().payload(), [0x49, 7, 0x80, 1, 255, 0, 0x64, 0x73]);
+        let missing = CanFrame::data(0x2B92, true, &[0, 0, 0x80, 0, 0, 0, 0, 0]).unwrap();
+        assert!(decode(&missing).summary().contains("Temp. rezystorów: brak danych"));
         let heartbeat = CanFrame::data(0xEB92, true, &[0b0100_0001, 0x09]).unwrap();
         let text = decode(&heartbeat).summary();
         assert!(text.contains("Stan: OK") && text.contains("BROWNOUT"), "{text}");

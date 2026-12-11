@@ -52,9 +52,10 @@ Decyzje podjęte podczas pisania, które właściciel może zmienić:
 - **Licencja:** MIT, plik `LICENSE`. README wymienia libVescCan i cangaroo,
   na którym wzorowano program (bez kopiowania kodu, cangaroo jest na GPL-2.0).
 - **libVescCan** to submoduł `vendor/libVescCan` na commicie
-  `9701bf5dcce2bc39d1050aa5d25d58877b54dff3` (gałąź `master`, po scaleniu
-  [AlvaroBajceps/libVescCan#18](https://github.com/AlvaroBajceps/libVescCan/pull/18)).
-  Nie zmieniaj jego plików. Pierwszy commit tego repo wskazuje jeszcze `5bf7b13`.
+  `ec357dfb1384e5d601933d2501da1bf4b164c802`, czyli ostatnim z
+  [AlvaroBajceps/libVescCan#19](https://github.com/AlvaroBajceps/libVescCan/pull/19).
+  W chwili zmiany (2026-12-11) PR nie był jeszcze scalony. Po scaleniu przesuń
+  submoduł na commit z gałęzi `master`. Nie zmieniaj plików submodułu.
 - Program nazywa się **VescCanStudio** (plik wykonywalny `VescCanStudio`,
   pakiet `vesc-can-studio`). Wcześniejsze nazwy to LibVescCan Studio
   i VESC CAN Studio.
@@ -159,7 +160,7 @@ a ramki pominięte po jego przekroczeniu są liczone.
 
 ## Co sprawdzono
 
-Dokładny stan jest w [README.md](README.md#co-sprawdzono). W skrócie:
+Dokładny stan jest w [README.md](README.md#what-was-tested). W skrócie:
 
 - **Windows:** testy, clippy, budowanie release i uruchomienie.
 - **Linux:** testy w WSL na wersjach debug i release, zbudowanych na Windowsie

@@ -56,7 +56,7 @@ impl Demo {
             status(31, 0x90, &[23.6, -3.2 + 0.4 * t.sin(), 25.0, 84.0, 96.0, 4.0, 0.0]);
             status(31, 0x91, &[23.1, -2.9 - 0.4 * t.sin(), 26.0, 71.0, 254.0, 4.0, 0.0]);
             let hotswap = f64::from(0b0100_1011);
-            let state = [hotswap, 0.0, 0.0, 1.0, 2.0, 255.0, 4.0, 6.0, 6.0, 1.0];
+            let state = [hotswap, 0.0, 31.0, 1.0, 2.0, 255.0, 4.0, 6.0, 6.0, 1.0];
             status(43, vesc::HOTSWAP, &state);
             status(235, vesc::HOTSWAP, &[1.0, 0.0, hotswap]);
             status(235, 90, &[1.0, 3.0, 0.0]);
