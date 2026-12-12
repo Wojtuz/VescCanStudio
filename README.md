@@ -9,8 +9,8 @@ CAN frames are supported too.
 It works with a CANable adapter running **SLCAN** or **candleLight (gs_usb)**
 firmware, on Windows, Linux and macOS.
 
-The user interface is in Polish. In this README, Polish button and option
-names are given as they appear in the program, with an English explanation.
+The user interface is in English and Polish; the switch is in the top right
+corner.
 
 ## Built on
 
@@ -121,38 +121,82 @@ candleLight.
 
 ## Usage
 
-1. Choose the adapter and bitrate, then click **Połącz** (Connect). If the
-   adapter is not listed, click **Odśwież** (Refresh). Demo mode lets you try
-   the program without hardware.
-2. **Tylko nasłuch** (listen only) means the adapter neither transmits nor
-   acknowledges frames (ACK). If there is no other active node on the bus,
-   nobody will acknowledge frames.
-3. The left section shows raw frames: **Header, Typ (type), DLC and Payload**.
-   The right one is a live tree of libVescCan frames: devices by VESC ID, each
-   with **Command** and **Status** folders, and frames inside them by command
-   number. Frames with a command unknown to libVescCan are in the **Nieznane**
-   (unknown) folder. Empty folders are hidden. TX frames are listed under the
-   device they were sent to. Clicking a device or folder row collapses or
-   expands it. The selection is shared by both sections. Clicking **VESC ID**
-   (the column header or the number itself) only switches the whole column
-   between decimal and `0xXX`. The VESC ID filter accepts both forms.
-4. **Kolejno** (in order) and **Według ID** (by ID) only apply to the RAW
-   section: the first shows the history, the second groups frames. **Pauza**
-   (pause) freezes the whole view, but reception continues.
-5. At the bottom you can build a libVescCan or RAW frame and see what will be
-   sent. **Wyślij raz** (send once) sends it a single time. After **Dodaj do
-   listy** (add to list) you can turn on **Cyklicznie** (periodic, at least
-   5 ms).
-6. **STOP nadawania** (stop transmitting) or **Esc** stops all periodic
-   transmissions. None of them starts by itself when the program starts.
+1. Choose the adapter and bitrate, then click **Connect**. If the adapter is
+   not listed, click **Refresh**. Demo mode lets you try the program without
+   hardware, and saved recordings are listed as adapters too (see
+   [Recording and playback](#recording-and-playback)).
+2. **Listen only** means the adapter neither transmits nor acknowledges frames
+   (ACK). If there is no other active node on the bus, nobody will acknowledge
+   frames.
+3. The left section shows raw frames: **Header, Type, DLC and Payload**. The
+   right one is a live tree of libVescCan frames: devices by VESC ID, each with
+   **Command** and **Status** folders, and frames inside them by command
+   number. Frames with a command unknown to libVescCan are in the **Unknown**
+   folder. Empty folders are hidden. TX frames are listed under the device they
+   were sent to. Clicking a device or folder row collapses or expands it. The
+   selection is shared by both sections. Clicking **VESC ID** (the column
+   header or the number itself) only switches the whole column between decimal
+   and `0xXX`. The VESC ID filter accepts both forms.
+4. Each device also has a **Data** folder: every value decoded from its status
+   frames, one under another (voltage, current, ERPM, temperatures and so on),
+   always the latest.
+5. **In order** and **By ID** only apply to the RAW section: the first shows
+   the history, the second groups frames. **Pause** freezes the whole view,
+   but reception continues.
+6. At the bottom you can build a libVescCan or RAW frame and see what will be
+   sent. **Send once** sends it a single time. After **Add to list** you can
+   turn on **Periodic** (at least 5 ms). **Set values** and **Hex** switch how
+   the transmit list shows each frame: as the decoded command (e.g.
+   `Current: 2.000 A`) or as bytes.
+7. **Ramp** (in the transmit list, for libVescCan commands with a number)
+   makes a periodic frame move to a new value gradually instead of in one
+   step, over the **Ramp time** set next to it (0.1 s to 10 min). Editing the
+   value of a running frame starts a new ramp from the value last sent. Only
+   numbers ramp; flags and options change at once.
+8. **STOP transmitting** or **Esc** stops all periodic transmissions. Then,
+   to every device that was sent a current, duty, brake current or RPM
+   command (`SET_DUTY`, `SET_CURRENT`, `SET_CURRENT_BRAKE`, `SET_RPM` and their
+   relative and handbrake variants), it sends that command once with the value
+   zero, so that the motors stop sooner. **Disconnect** and closing the
+   program send the same zeros. None of the transmissions starts by itself
+   when the program starts.
+9. **PL / EN** in the top right corner switches the program between Polish
+   and English.
 
-> **STOP is not a safety switch.** It does not send a stop command to the
-> motor. In SLCAN it also does not remove frames the adapter has already
-> accepted, and those can still reach the bus. When testing with a motor, have
-> a separate hardware way to cut the power.
+> **STOP is not a safety switch.** A zero current lets the motor coast, and
+> `SET_POS` gets no zero, because there is no safe position to send. In SLCAN
+> STOP also does not remove frames the adapter has already accepted, and those
+> can still reach the bus. When the connection is lost, no zeros can be sent.
+> When testing with a motor, have a separate hardware way to cut the power.
 
 The CubeMars option for SET_POS divides the sent value by 100. Only turn it on
 for controllers that need it.
+
+### Lost connection
+
+If the adapter stops responding (e.g. the cable is pulled), the program shows
+a red warning, stops all periodic transmissions and tries to connect to the
+same adapter again every second. After it succeeds, it says that the
+connection was reset. **Periodic transmissions stay off** and have to be
+turned on again by hand. **Stop reconnecting** gives up.
+
+### Recording and playback
+
+**Record** writes every RX and TX frame to a file, as it arrives, until you
+click the button again. Files go to the `recordings` folder next to the
+program (**Recordings folder** opens it) and are named after the UTC time,
+e.g. `VescCanStudio-2026-12-12_01-30-00UTC.log`. The format is the candump log
+format (`candump -L`), which other CAN tools read as well:
+
+```
+(1765503000.123456) rx 00000917#0000096A00360126
+```
+
+To play a recording back, choose it in the adapter list and click
+**Connect**. Frames appear at their original pace in the tables and charts.
+Nothing is sent to a real bus during playback: frames you send are only shown.
+Logs from Linux `candump -L` can be played too (put them in the same folder,
+with the `.log` extension).
 
 ### HotSwap, SET_CONFIG and device-dependent frames
 
@@ -174,7 +218,7 @@ meaning:
 - Time to target and battery numbers are not plotted, because some of their
   values have a special meaning, e.g. "no data".
 - A frame of the right length whose contents libVescCan rejects (e.g. a charge
-  above 100%) is marked "złe dane" (bad data) in the tree.
+  above 100%) is marked "bad data" in the tree.
 
 > **`SET_CONFIG` sets the whole device state, not one option.** The state stays
 > active with no time limit, also after STOP and disconnecting, and a wrong
@@ -185,33 +229,32 @@ meaning:
 
 ### Values and charts
 
-Clicking a frame in any table opens the **Szczegóły** (details) panel: the
-header breakdown, the payload, all values and charts of the numeric variables.
-**Zamknij** (close) hides the panel.
+Clicking a frame in any table opens the **Details** panel: the header
+breakdown, the payload, all values and charts of the numeric variables.
+**Close** hides the panel.
 
-- After clicking a frame in the tree or in the RAW **Według ID** view, the
-  values update live. In the RAW **Kolejno** view the panel shows the clicked
-  frame, and an amber line marks it on its charts. **Pokaż najnowszą** (show
-  latest) switches back to live values.
-- **Wykres** (chart) chooses what to plot. The choice applies to that kind of
-  frame and is shared by all VESC IDs. Each variable has its own chart, and all
-  share a time axis, the same as the "Czas s" (time, s) column.
-- **Przypnij** (pin) keeps a chart visible after you click another frame. This
-  lets you compare e.g. the current of two motors, or a command with its
-  response.
-- **Czas zapisu** (recording time, from 10 s to 1 h, default 1 min) sets how
-  much data to keep. All correctly decoded libVescCan frames are recorded,
-  including those that were not clicked and those hidden by the filter. After
+- After clicking a frame in the tree or in the RAW **By ID** view, the values
+  update live. In the RAW **In order** view the panel shows the clicked frame,
+  and an amber line marks it on its charts. **Show latest** switches back to
+  live values.
+- **Chart** chooses what to plot. The choice applies to that kind of frame and
+  is shared by all VESC IDs. Each variable has its own chart, and all share a
+  time axis, the same as the "Time s" column.
+- **Pin** keeps a chart visible after you click another frame. This lets you
+  compare e.g. the current of two motors, or a command with its response.
+- **Recording time** (from 10 s to 1 h, default 1 min) sets how much chart
+  data to keep. All correctly decoded libVescCan frames are kept, including
+  those that were not clicked and those hidden by the filter. After
   lengthening the time, data removed earlier does not come back; shortening it
   removes older data right away.
 - Dragging pans the charts, Ctrl + wheel zooms them, and a double click or
-  **Cały zapis** (whole recording) returns to the live view. **Pauza** freezes
-  the charts too.
+  **Whole recording** returns to the live view. **Pause** freezes the charts
+  too.
 
-The chosen charts and recording time are remembered, but **the data itself is
-only in memory** and is lost when the program closes or you click **Wyczyść**
-(clear). There is no saving to a file. The limit is 2.5 million samples (about
-120 MB); beyond it the oldest are removed earlier. Points on a chart are
+The chosen charts, recording time and language are remembered, but **chart
+data is only in memory** and is lost when the program closes or you click
+**Clear**. To keep frames, use **Record**. The limit is 2.5 million samples
+(about 120 MB); beyond it the oldest are removed earlier. Points on a chart are
 joined by a straight line, also when no frames arrived for a while.
 
 Settings from when the program was called LibVescCan Studio or VESC CAN Studio
@@ -229,10 +272,9 @@ are copied on the first start. The old folder stays in place.
 - The history holds 100,000 frames. When the program cannot keep up with
   reception, some frames may be dropped. Frames dropped by the program are
   counted.
-- There is no recording to a file.
-- **No adapter has been tested on real hardware yet, and the macOS build has
-  never been run on a Mac.** Do the first trials with the motor disconnected,
-  starting in **Tylko nasłuch** (listen only) mode.
+- Playback always runs from start to end at the original pace, with no pause
+  or seeking.
+- **The macOS build has never been run on a Mac.**
 
 ## Building
 

@@ -2,6 +2,8 @@
 //! encoded and decoded by the C library through `native/bridge.c`.
 
 use crate::frame::CanFrame;
+use crate::i18n::tr;
+use crate::t;
 
 unsafe extern "C" {
     fn vcs_decode(command: u8, id: u8, data: *const u8, len: u8, out: *mut f64) -> i32;
@@ -535,6 +537,11 @@ impl Field {
         matches!(self.kind, Kind::Real(_) | Kind::Int)
     }
 
+    /// The label in the current language.
+    pub fn name(&self) -> &'static str {
+        tr(self.label)
+    }
+
     pub fn format(&self, value: f64) -> String {
         let text = match self.kind {
             Kind::Real(decimals) => format!("{value:.decimals$}"),
@@ -543,16 +550,16 @@ impl Field {
             Kind::Coded { last, special } => {
                 // These already say everything, so they get no unit.
                 if let Some((_, text)) = special.iter().find(|(v, _)| f64::from(*v) == value) {
-                    return (*text).to_owned();
+                    return tr(text).to_owned();
                 }
                 if value > f64::from(last) {
-                    return format!("nieznane ({value:.0})");
+                    return t!("nieznane ({:.0})", "unknown ({:.0})", value);
                 }
                 format!("{value:.0}")
             }
             Kind::Choice(options) => match options.get(value as usize) {
-                Some(name) => (*name).to_owned(),
-                None => format!("nieznane ({value:.0})"),
+                Some(name) => tr(name).to_owned(),
+                None => t!("nieznane ({:.0})", "unknown ({:.0})", value),
             },
             Kind::Flags(bits) => {
                 let names: Vec<_> = active_flags(bits, value).into_iter().map(|f| f.0).collect();
@@ -569,12 +576,12 @@ pub fn active_flags(bits: Flags, value: f64) -> Vec<(String, &'static str)> {
     let mut active: Vec<_> = (0..32)
         .filter(|bit| raw & (1 << bit) != 0)
         .map(|bit| match bits.get(bit) {
-            Some((name, meaning)) => ((*name).to_owned(), *meaning),
-            None => (format!("bit{bit}"), "nieznana flaga"),
+            Some((name, meaning)) => (tr(name).to_owned(), tr(meaning)),
+            None => (format!("bit{bit}"), tr("nieznana flaga")),
         })
         .collect();
     if active.is_empty() {
-        active.push(("brak".into(), ""));
+        active.push((tr("brak").into(), ""));
     }
     active
 }
@@ -661,24 +668,63 @@ pub fn decode(frame: &CanFrame) -> Decoded {
     }
 }
 
+/// Motor commands whose zero stops driving the motor. SET_POS is left out,
+/// because zero is a position the motor would move to.
+const STOPPABLE: [u8; 8] = [0, 1, 2, 3, 10, 11, 12, 13];
+
+/// The same command with zero, for a frame that drives a motor.
+pub fn zero_of(frame: &CanFrame) -> Option<CanFrame> {
+    match decode(frame) {
+        Decoded::Ok { header, message, .. }
+            if !message.is_status && STOPPABLE.contains(&message.command) =>
+        {
+            encode(message, header.vesc_id, &[0.0]).ok()
+        }
+        _ => None,
+    }
+}
+
+/// Values between `from` and `to`. Only numbers change gradually; choices
+/// and flags take the target at once.
+pub fn between(message: &Message, from: &[f64], to: &[f64], part: f64) -> Vec<f64> {
+    let part = part.clamp(0.0, 1.0);
+    message
+        .fields
+        .iter()
+        .zip(from.iter().zip(to))
+        .map(|(field, (&from, &to))| match field.kind {
+            Kind::Real(_) => from + (to - from) * part,
+            Kind::Int => (from + (to - from) * part).round(),
+            _ => to,
+        })
+        .collect()
+}
+
 pub fn encode(message: &Message, vesc_id: u8, values: &[f64]) -> Result<CanFrame, String> {
     // The bridge picks the layout by VESC ID, so it must be the same one here.
     if self::message(message.command, vesc_id) != Some(message) {
-        return Err("Ten układ ramki nie pasuje do VESC ID".into());
+        return Err(tr("Ten układ ramki nie pasuje do VESC ID").into());
     }
     if values.len() != message.fields.len() {
-        return Err("Nieprawidłowa liczba pól".into());
+        return Err(tr("Nieprawidłowa liczba pól").into());
     }
     let mut input = [0.0; MAX_FIELDS];
     for ((field, value), slot) in message.fields.iter().zip(values).zip(&mut input) {
         if !value.is_finite() || *value < field.min || *value > field.max {
-            return Err(format!(
+            return Err(t!(
                 "{}: dozwolony zakres to {} … {}",
-                field.label, field.min, field.max
+                "{}: the allowed range is {} … {}",
+                field.name(),
+                field.min,
+                field.max
             ));
         }
         if !matches!(field.kind, Kind::Real(_)) && value.fract() != 0.0 {
-            return Err(format!("{}: wymagana liczba całkowita", field.label));
+            return Err(t!(
+                "{}: wymagana liczba całkowita",
+                "{}: a whole number is required",
+                field.name()
+            ));
         }
         *slot = *value;
     }
@@ -687,7 +733,7 @@ pub fn encode(message: &Message, vesc_id: u8, values: &[f64]) -> Result<CanFrame
     // documents, and every value was range-checked above.
     let len = unsafe { vcs_encode(message.command, vesc_id, input.as_ptr(), data.as_mut_ptr()) };
     if len != i32::from(message.len) {
-        return Err("libVescCan nie zakodowało tej ramki".into());
+        return Err(tr("libVescCan nie zakodowało tej ramki").into());
     }
     CanFrame::data(
         u32::from(message.command) << 8 | u32::from(vesc_id),
@@ -710,21 +756,24 @@ impl Decoded {
     /// One line with every decoded value, or the reason there are none.
     pub fn summary(&self) -> String {
         match self {
-            Self::Foreign => "ramka spoza libVescCan".into(),
-            Self::Unknown(_) => "brak definicji w libVescCan".into(),
-            Self::BadLength { message, got, .. } => {
-                format!("zła długość: {got} B, oczekiwano {} B", message.len)
-            }
-            Self::Invalid { .. } => "libVescCan odrzuca zawartość tej ramki".into(),
+            Self::Foreign => tr("ramka spoza libVescCan").into(),
+            Self::Unknown(_) => tr("brak definicji w libVescCan").into(),
+            Self::BadLength { message, got, .. } => t!(
+                "zła długość: {} B, oczekiwano {} B",
+                "wrong length: {} B, expected {} B",
+                got,
+                message.len
+            ),
+            Self::Invalid { .. } => tr("libVescCan odrzuca zawartość tej ramki").into(),
             Self::Ok { message, values, extra_bytes, .. } => {
                 let mut parts: Vec<String> = message
                     .fields
                     .iter()
                     .zip(values)
-                    .map(|(field, value)| format!("{}: {}", field.label, field.format(*value)))
+                    .map(|(field, value)| format!("{}: {}", field.name(), field.format(*value)))
                     .collect();
                 if *extra_bytes > 0 {
-                    parts.push(format!("(+{extra_bytes} B zapasu)"));
+                    parts.push(t!("(+{} B zapasu)", "(+{} B spare)", extra_bytes));
                 }
                 parts.join("   ")
             }
@@ -808,6 +857,32 @@ mod tests {
         // A reserved reset reason is shown as unknown, not rejected.
         let heartbeat = CanFrame::data(0xEB5A, true, &[0xE1, 0x42]).unwrap();
         assert_eq!(values(&heartbeat), [1., 7., 66.]);
+    }
+
+    #[test]
+    fn motor_commands_have_a_zero() {
+        let zero = |command, id| {
+            let message = message(command, id).unwrap();
+            zero_of(&encode(message, id, &[0.5]).unwrap()).map(|f| (f.id, f.payload().to_vec()))
+        };
+        for command in STOPPABLE {
+            assert_eq!(zero(command, 7), Some((u32::from(command) << 8 | 7, vec![0; 4])));
+        }
+        assert_eq!(zero(SET_POS, 7), None);
+        let status = encode(message(31, 0x90).unwrap(), 0x90, &[1., 0., 0., 0., 0., 0., 0.]);
+        assert_eq!(zero_of(&status.unwrap()), None);
+        assert_eq!(zero_of(&CanFrame::data(0x107, false, &[1, 2, 3, 4]).unwrap()), None);
+    }
+
+    #[test]
+    fn ramps_change_only_numbers() {
+        let rpm = message(3, 1).unwrap();
+        assert_eq!(between(rpm, &[0.0], &[1002.0], 0.5), [501.0]);
+        let current = message(1, 1).unwrap();
+        assert_eq!(between(current, &[10.0], &[-10.0], 0.25), [5.0]);
+        assert_eq!(between(current, &[10.0], &[-10.0], 7.0), [-10.0]);
+        let origin = message(5, 1).unwrap();
+        assert_eq!(between(origin, &[0.0], &[1.0], 0.1), [1.0]);
     }
 
     #[test]

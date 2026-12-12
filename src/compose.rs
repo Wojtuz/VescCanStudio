@@ -3,7 +3,12 @@
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 
+use std::time::Duration;
+
+use crate::can::Ramp;
 use crate::frame::{CanFrame, parse_hex_bytes, parse_hex_id};
+use crate::i18n::tr;
+use crate::t;
 use crate::vesc::{self, Kind, MESSAGES, Message};
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -31,6 +36,10 @@ pub struct Composer {
     pub raw_dlc: u8,
     pub raw_data: String,
     pub period_ms: u32,
+    /// Cyclic values change gradually instead of jumping.
+    pub ramp: bool,
+    /// How long each change takes.
+    pub ramp_s: f32,
 }
 
 impl Default for Composer {
@@ -48,6 +57,8 @@ impl Default for Composer {
             raw_dlc: 0,
             raw_data: "00 00 00 00".into(),
             period_ms: 50,
+            ramp: false,
+            ramp_s: 2.0,
         }
     }
 }
@@ -91,16 +102,16 @@ impl Composer {
         match self.mode {
             Mode::Vesc => {
                 let message = self.message().ok_or_else(|| {
-                    format!("Tej wersji libVescCan brakuje komendy {}. Wybierz inną.", self.command)
+                    t!(
+                        "Tej wersji libVescCan brakuje komendy {}. Wybierz inną.",
+                        "This version of libVescCan lacks command {}. Choose another one.",
+                        self.command
+                    )
                 })?;
                 if self.command == vesc::SET_CONFIG && !self.config_confirmed {
-                    return Err("Przed wysłaniem SET_CONFIG zaznacz potwierdzenie.".into());
+                    return Err(tr("Przed wysłaniem SET_CONFIG zaznacz potwierdzenie.").into());
                 }
-                let mut values = self.values.clone();
-                if self.cubemars && self.command == vesc::SET_POS {
-                    values.iter_mut().for_each(|v| *v /= 100.0);
-                }
-                vesc::encode(message, self.vesc_id, &values)
+                vesc::encode(message, self.vesc_id, &self.encoded_values())
             }
             Mode::Raw => {
                 let id = parse_hex_id(&self.raw_id)?;
@@ -113,11 +124,43 @@ impl Composer {
         }
     }
 
+    fn encoded_values(&self) -> Vec<f64> {
+        let mut values = self.values.clone();
+        if self.cubemars && self.command == vesc::SET_POS {
+            values.iter_mut().for_each(|v| *v /= 100.0);
+        }
+        values
+    }
+
+    /// Whether a ramp can apply: only libVescCan frames have values.
+    pub fn can_ramp(&self) -> bool {
+        self.mode == Mode::Vesc
+            && self.message().is_some_and(|m| m.fields.iter().any(|f| f.is_numeric()))
+    }
+
+    /// The ramp for cyclic sending, if it is on.
+    pub fn ramp(&self) -> Option<Ramp> {
+        if !self.ramp || !self.can_ramp() {
+            return None;
+        }
+        Some(Ramp {
+            message: self.message()?,
+            vesc_id: self.vesc_id,
+            target: self.encoded_values(),
+            duration: Duration::from_secs_f32(self.ramp_s.clamp(0.0, 600.0)),
+        })
+    }
+
     pub fn title(&self) -> String {
         match self.mode {
             Mode::Vesc => match self.message() {
                 Some(message) => format!("{} (ID {})", message.name, self.vesc_id),
-                None => format!("nieznana komenda {} (ID {})", self.command, self.vesc_id),
+                None => t!(
+                    "nieznana komenda {} (ID {})",
+                    "unknown command {} (ID {})",
+                    self.command,
+                    self.vesc_id
+                ),
             },
             Mode::Raw => "RAW".into(),
         }
@@ -125,8 +168,8 @@ impl Composer {
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.mode, Mode::Vesc, "Ramka libVescCan");
-            ui.selectable_value(&mut self.mode, Mode::Raw, "Ramka RAW");
+            ui.selectable_value(&mut self.mode, Mode::Vesc, tr("Ramka libVescCan"));
+            ui.selectable_value(&mut self.mode, Mode::Raw, tr("Ramka RAW"));
         });
         egui::Grid::new("composer").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
             match self.mode {
@@ -144,7 +187,7 @@ impl Composer {
 
     fn notes_ui(&mut self, ui: &mut egui::Ui, message: &Message) {
         if !message.note.is_empty() {
-            ui.weak(message.note);
+            ui.weak(tr(message.note));
         }
         if message.command != vesc::SET_CONFIG {
             return;
@@ -153,15 +196,17 @@ impl Composer {
         if self.cuts_power() {
             ui.colored_label(
                 warn,
-                "AUTO i wszystkie HS są wyłączone. Z rezystorami może to odciąć zasilanie.",
+                tr("AUTO i wszystkie HS są wyłączone. Z rezystorami może to odciąć zasilanie."),
             );
         }
         ui.colored_label(
             warn,
-            "Ta ramka ustawia cały stan urządzenia. Zostaje on aktywny bez limitu czasu, także \
+            tr(
+                "Ta ramka ustawia cały stan urządzenia. Zostaje on aktywny bez limitu czasu, także \
              po STOP i rozłączeniu.",
+            ),
         );
-        ui.checkbox(&mut self.config_confirmed, "Rozumiem, pozwól wysłać");
+        ui.checkbox(&mut self.config_confirmed, tr("Rozumiem, pozwól wysłać"));
     }
 
     fn vesc_ui(&mut self, ui: &mut egui::Ui) {
@@ -174,13 +219,13 @@ impl Composer {
         }
         let current = message.map_or("nieznana", |m| m.name);
 
-        let name = ui.label("Ramka").id;
+        let name = ui.label(tr("Ramka")).id;
         let mut chosen = None;
         egui::ComboBox::from_id_salt("message")
             .width(240.0)
             .selected_text(format!("{} · {current}", self.command))
             .show_ui(ui, |ui| {
-                for (title, status) in [("Komendy", false), ("Statusy (symulacja)", true)] {
+                for (title, status) in [(tr("Komendy"), false), (tr("Statusy (symulacja)"), true)] {
                     ui.weak(title);
                     // Each message once; the VESC ID decides about its layout.
                     let general = MESSAGES.iter().filter(|m| m.device.is_none());
@@ -210,7 +255,7 @@ impl Composer {
         let Some(message) = self.message() else { return };
 
         for (i, (field, value)) in message.fields.iter().zip(&mut self.values).enumerate() {
-            let name = ui.label(field.label).id;
+            let name = ui.label(field.name()).id;
             let suffix =
                 if field.unit.is_empty() { String::new() } else { format!(" {}", field.unit) };
             match field.kind {
@@ -219,7 +264,7 @@ impl Composer {
                         .selected_text(field.format(*value))
                         .show_ui(ui, |ui| {
                             for (n, name) in options.iter().enumerate() {
-                                ui.selectable_value(value, n as f64, *name);
+                                ui.selectable_value(value, n as f64, tr(name));
                             }
                         })
                         .response
@@ -231,7 +276,7 @@ impl Composer {
                             let mask = 1u32 << bit;
                             let mut on = *value as u32 & mask != 0;
                             // One widget, so that the meaning can be clicked too.
-                            let text = (*name, egui::RichText::new(*meaning).weak());
+                            let text = (tr(name), egui::RichText::new(tr(meaning)).weak());
                             if ui.checkbox(&mut on, text).changed() {
                                 *value = f64::from(*value as u32 ^ mask);
                             }
@@ -295,7 +340,7 @@ impl Composer {
         }
         if self.command == vesc::SET_POS {
             ui.label("");
-            ui.checkbox(&mut self.cubemars, "Silnik CubeMars (wyślij pozycję ÷ 100)");
+            ui.checkbox(&mut self.cubemars, tr("Silnik CubeMars (wyślij pozycję ÷ 100)"));
             ui.end_row();
         }
     }

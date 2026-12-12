@@ -6,6 +6,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 
 use crate::frame::{CanFrame, Direction};
+use crate::i18n::tr;
 use crate::vesc::{self, Header};
 
 pub const CAPACITY: usize = 100_000;
@@ -57,6 +58,8 @@ pub enum Folder {
     Status,
     /// libVescCan does not define this command.
     Unknown,
+    /// Not a folder of frames: the latest values of every status, one per row.
+    Data,
 }
 
 impl Folder {
@@ -72,7 +75,8 @@ impl Folder {
         match self {
             Self::Command => "Command",
             Self::Status => "Status",
-            Self::Unknown => "Nieznane",
+            Self::Unknown => tr("Nieznane"),
+            Self::Data => "Data",
         }
     }
 }

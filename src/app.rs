@@ -10,8 +10,11 @@ use crate::can::{self, Adapter, BITRATES, BusState, Command, Connection, Event};
 use crate::compose::{Composer, TxItem};
 use crate::frame::{CanFrame, Direction};
 use crate::history::History;
+use crate::i18n::{self, tr};
 use crate::inspector::{self, Action, ChartSettings, Subject};
+use crate::recording::{self, Recorder};
 use crate::store::{Filter, Folder, Group, Key, Record, Store};
+use crate::t;
 use crate::vesc::{self, Decoded};
 
 const GREEN: Color32 = Color32::from_rgb(70, 200, 130);
@@ -24,6 +27,8 @@ const ID_TITLE: &str = "VESC ID";
 const REFRESH: Duration = Duration::from_millis(33);
 /// Limits the work per pass, so a backlog cannot freeze the window.
 const EVENTS_PER_PASS: usize = 20_000;
+/// Between attempts to reconnect to an adapter that went away.
+const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 
 type Scan = (Vec<Adapter>, Option<String>);
 
@@ -39,6 +44,9 @@ struct Settings {
     charts: ChartSettings,
     composer: Composer,
     items: Vec<TxItem>,
+    /// The transmit list shows decoded values instead of hex bytes.
+    tx_values: bool,
+    english: bool,
 }
 
 impl Default for Settings {
@@ -52,6 +60,8 @@ impl Default for Settings {
             charts: ChartSettings::default(),
             composer: Composer::default(),
             items: Vec::new(),
+            tx_values: true,
+            english: false,
         }
     }
 }
@@ -83,6 +93,8 @@ enum TreeRow<'a> {
     /// With the number of kinds of frames, and of frames.
     Node(Node, usize, u64),
     Frame(&'a Group),
+    /// One decoded value of a status, and the frame it comes from.
+    Value(&'static str, String, &'a Group),
 }
 
 /// Frame rate and bus load over the last second.
@@ -126,6 +138,17 @@ pub struct App {
     /// Transmit list item being edited in the form.
     editing: Option<u64>,
     meter: Meter,
+    /// The connection broke and the program is trying to restore it.
+    reconnect: Option<Reconnect>,
+    /// Raw frames going to a file.
+    recorder: Option<Recorder>,
+}
+
+struct Reconnect {
+    next: Instant,
+    attempts: u32,
+    /// Why the connection broke.
+    reason: String,
 }
 
 impl App {
@@ -165,6 +188,8 @@ impl App {
             reveal: None,
             collapsed: HashSet::new(),
             editing: None,
+            reconnect: None,
+            recorder: None,
             meter: Meter { since: Instant::now(), frames: 0, bits: 0, rate: 0.0, load: 0.0 },
         }
     }
@@ -177,11 +202,13 @@ impl App {
 
     fn connect(&mut self) {
         let Some(adapter) = self.adapters.iter().find(|a| a.key() == self.settings.adapter) else {
-            self.notice = Some(("Wybierz adapter z listy".into(), true));
+            self.notice = Some((tr("Wybierz adapter z listy").into(), true));
             return;
         };
         let Settings { bitrate, listen_only, .. } = self.settings;
-        self.notice = None;
+        if self.reconnect.is_none() {
+            self.notice = None;
+        }
         self.bus_state = BusState::Active;
         self.active_bitrate = bitrate;
         self.active_listen_only = listen_only;
@@ -216,6 +243,7 @@ impl App {
                 job: item.id,
                 frame,
                 period: Duration::from_millis(item.composer.period_ms.into()),
+                ramp: item.composer.ramp(),
             },
             _ => Command::Stop(item.id),
         };
@@ -226,11 +254,19 @@ impl App {
         if let Some(Ok((adapters, error))) = self.scan.as_ref().map(|scan| scan.try_recv()) {
             self.scan = None;
             self.adapters = adapters;
-            if !self.adapters.iter().any(|a| a.key() == self.settings.adapter) {
-                self.settings.adapter = self.adapters[0].key();
-            }
-            if let Some(error) = error {
-                self.notice = Some((error, true));
+            let present = self.adapters.iter().any(|a| a.key() == self.settings.adapter);
+            if self.reconnect.is_some() {
+                // Keep waiting for the same adapter, not another one.
+                if present && self.connection.is_none() {
+                    self.connect();
+                }
+            } else {
+                if !present {
+                    self.settings.adapter = self.adapters[0].key();
+                }
+                if let Some(error) = error {
+                    self.notice = Some((error, true));
+                }
             }
         }
 
@@ -239,22 +275,50 @@ impl App {
                 break;
             };
             match event {
-                Event::Connected => self.connected = true,
+                Event::Connected => {
+                    self.connected = true;
+                    if let Some(reconnect) = self.reconnect.take() {
+                        self.notice = Some((
+                            t!(
+                                "Połączenie z adapterem zresetowane ({}). Nadawanie zostało \
+                                 zatrzymane, włącz je ponownie.",
+                                "The connection to the adapter was reset ({}). Transmitting \
+                                 has stopped; turn it on again.",
+                                reconnect.reason
+                            ),
+                            false,
+                        ));
+                    }
+                }
                 Event::Frame { at, direction, frame } => {
+                    if let Some(recorder) = &mut self.recorder
+                        && let Err(error) = recorder.write(at, direction, &frame)
+                    {
+                        self.recording_failed(&error);
+                    }
                     let record = self.store.push(at, direction, frame);
                     self.history.push(&record);
                 }
                 Event::State(state) => self.bus_state = state,
                 Event::Warning(text) => self.notice = Some((text, false)),
-                Event::Closed(error) => {
-                    self.connection = None;
-                    self.connected = false;
-                    self.settings.items.iter_mut().for_each(|item| item.running = false);
-                    if let Some(error) = error {
-                        self.notice = Some((error, true));
-                    }
-                }
+                Event::Closed(error) => self.closed(error),
             }
+        }
+
+        if let Some(recorder) = &mut self.recorder
+            && let Err(error) = recorder.flush_if_due()
+        {
+            self.recording_failed(&error);
+        }
+
+        if let Some(reconnect) = &mut self.reconnect
+            && self.connection.is_none()
+            && self.scan.is_none()
+            && Instant::now() >= reconnect.next
+        {
+            reconnect.next = Instant::now() + RECONNECT_DELAY;
+            reconnect.attempts += 1;
+            self.start_scan();
         }
 
         self.history.expire();
@@ -276,12 +340,87 @@ impl App {
         }
     }
 
+    fn recording_failed(&mut self, error: &std::io::Error) {
+        self.recorder = None;
+        let text = t!("Nagrywanie przerwane: {}", "Recording stopped: {}", error);
+        self.notice = Some((text, true));
+    }
+
+    fn toggle_recording(&mut self) {
+        match self.recorder.take() {
+            Some(recorder) => {
+                let frames = recorder.frames;
+                self.notice = Some(match recorder.finish() {
+                    Ok(path) => (
+                        t!(
+                            "Zapisano {} ramek w {}",
+                            "Saved {} frames in {}",
+                            frames,
+                            path.display()
+                        ),
+                        false,
+                    ),
+                    Err(error) => {
+                        (t!("Nagrywanie przerwane: {}", "Recording stopped: {}", error), true)
+                    }
+                });
+                // So that the new recording can be played back.
+                self.start_scan();
+            }
+            None => match Recorder::start(&recording::folder()) {
+                Ok(recorder) => self.recorder = Some(recorder),
+                Err(error) => {
+                    let text = t!(
+                        "Nie można rozpocząć nagrywania: {}",
+                        "Cannot start recording: {}",
+                        error
+                    );
+                    self.notice = Some((text, true));
+                }
+            },
+        }
+    }
+
+    /// The worker has stopped, and with it every cyclic job.
+    fn closed(&mut self, error: Option<String>) {
+        let was_connected = std::mem::take(&mut self.connected);
+        self.connection = None;
+        self.settings.items.iter_mut().for_each(|item| item.running = false);
+        let Some(error) = error else {
+            // Closed on request.
+            self.reconnect = None;
+            return;
+        };
+        if was_connected {
+            self.reconnect = Some(Reconnect {
+                next: Instant::now() + RECONNECT_DELAY,
+                attempts: 0,
+                reason: error.clone(),
+            });
+        }
+        if self.reconnect.is_none() {
+            self.notice = Some((error, true));
+            return;
+        }
+        let reason = self.reconnect.as_ref().map_or(error, |r| r.reason.clone());
+        self.notice = Some((
+            t!(
+                "Przerwana komunikacja z adapterem: {}. Nadawanie zatrzymane. \
+                 Program próbuje połączyć się ponownie.",
+                "Communication with the adapter was lost: {}. Transmitting has stopped. \
+                 The program is trying to reconnect.",
+                reason
+            ),
+            true,
+        ));
+    }
+
     fn connection_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let idle = self.connection.is_none();
             // The adapter list gives way first, so that nothing can ever cover
             // the STOP button.
-            let adapter_width = (ui.available_width() - 650.0).clamp(120.0, 320.0);
+            let adapter_width = (ui.available_width() - 730.0).clamp(120.0, 320.0);
             ui.add_enabled_ui(idle, |ui| {
                 let label =
                     |key: &str| self.adapters.iter().find(|a| a.key() == key).map(Adapter::label);
@@ -290,7 +429,8 @@ impl App {
                     .width(adapter_width)
                     .truncate()
                     .selected_text(
-                        label(&self.settings.adapter).unwrap_or_else(|| "Wybierz adapter".into()),
+                        label(&self.settings.adapter)
+                            .unwrap_or_else(|| tr("Wybierz adapter").into()),
                     )
                     .show_ui(ui, |ui| {
                         for adapter in &self.adapters {
@@ -301,7 +441,7 @@ impl App {
                     .response
                     .labelled_by(name);
                 let scanning = self.scan.is_some();
-                if ui.add_enabled(!scanning, egui::Button::new("Odśwież")).clicked() {
+                if ui.add_enabled(!scanning, egui::Button::new(tr("Odśwież"))).clicked() {
                     self.start_scan();
                 }
                 let name = ui.label("Bitrate").id;
@@ -316,19 +456,24 @@ impl App {
                     })
                     .response
                     .labelled_by(name);
-                ui.checkbox(&mut self.settings.listen_only, "Tylko nasłuch")
-                    .on_hover_text("Adapter nie nadaje i nie potwierdza ramek (ACK)");
+                ui.checkbox(&mut self.settings.listen_only, tr("Tylko nasłuch"))
+                    .on_hover_text(tr("Adapter nie nadaje i nie potwierdza ramek (ACK)"));
             });
 
             match &mut self.connection {
+                None if self.reconnect.is_some() => {
+                    if ui.button(tr("Przerwij ponowne łączenie")).clicked() {
+                        self.reconnect = None;
+                    }
+                }
                 None => {
-                    if ui.button(RichText::new("Połącz").color(GREEN).strong()).clicked() {
+                    if ui.button(RichText::new(tr("Połącz")).color(GREEN).strong()).clicked() {
                         self.connect();
                     }
                 }
                 Some(connection) => {
                     let enabled = !connection.is_closing();
-                    if ui.add_enabled(enabled, egui::Button::new("Rozłącz")).clicked() {
+                    if ui.add_enabled(enabled, egui::Button::new(tr("Rozłącz"))).clicked() {
                         connection.close();
                     }
                 }
@@ -337,16 +482,25 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 let running = self.settings.items.iter().filter(|item| item.running).count();
                 let text = if running > 0 {
-                    format!("STOP nadawania ({running}) [Esc]")
+                    t!("STOP nadawania ({}) [Esc]", "STOP transmitting ({}) [Esc]", running)
                 } else {
-                    "STOP nadawania [Esc]".into()
+                    tr("STOP nadawania [Esc]").into()
                 };
                 let mut button = egui::Button::new(RichText::new(text).strong());
                 if running > 0 {
                     button = button.fill(Color32::from_rgb(160, 40, 40));
                 }
-                if ui.add(button).clicked() {
+                let hint = tr("Zatrzymuje całe wysyłanie cykliczne. Potem raz wysyła zero \
+                            (np. SET_CURRENT 0) do każdego silnika, któremu wysłano \
+                            DUTY, CURRENT, BRAKE, RPM lub HANDBRAKE.");
+                if ui.add(button).on_hover_text(tr(hint)).clicked() {
                     self.stop_all();
+                }
+                ui.add_space(8.0);
+                // Right to left, so EN comes first.
+                for (english, text) in [(true, "EN"), (false, "PL")] {
+                    ui.selectable_value(&mut self.settings.english, english, text)
+                        .on_hover_text(tr("Język programu"));
                 }
             });
         });
@@ -355,14 +509,15 @@ impl App {
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let (text, color) = match (&self.connection, self.connected) {
-                (None, _) => ("rozłączono", Color32::GRAY),
-                (Some(c), _) if c.is_closing() => ("rozłączanie…", AMBER),
-                (Some(_), false) => ("łączenie…", AMBER),
+                (None, _) if self.reconnect.is_some() => (tr("ponowne łączenie…"), RED),
+                (None, _) => (tr("rozłączono"), Color32::GRAY),
+                (Some(c), _) if c.is_closing() => (tr("rozłączanie…"), AMBER),
+                (Some(_), false) => (tr("łączenie…"), AMBER),
                 (Some(_), true) => match self.bus_state {
-                    BusState::Active if self.active_listen_only => ("nasłuch", BLUE),
-                    BusState::Active => ("połączono", GREEN),
-                    BusState::Warning => ("połączono, błędy na magistrali", AMBER),
-                    BusState::Passive => ("połączono, error passive", AMBER),
+                    BusState::Active if self.active_listen_only => (tr("nasłuch"), BLUE),
+                    BusState::Active => (tr("połączono"), GREEN),
+                    BusState::Warning => (tr("połączono, błędy na magistrali"), AMBER),
+                    BusState::Passive => (tr("połączono, error passive"), AMBER),
                     BusState::BusOff => ("BUS OFF", RED),
                 },
             };
@@ -372,19 +527,23 @@ impl App {
             ui.separator();
             ui.label(format!("TX {}", self.store.tx));
             ui.separator();
-            ui.label(format!("{:.0} ramek/s", self.meter.rate));
+            ui.label(t!("{:.0} ramek/s", "{:.0} frames/s", self.meter.rate));
             ui.separator();
-            ui.label(format!("obciążenie ok. {:.0}%", 100.0 * self.meter.load))
-                .on_hover_text("Szacunek bez bitów wypełniających (bit stuffing)");
+            ui.label(t!(
+                "obciążenie ok. {:.0}%",
+                "bus load approx. {:.0}%",
+                100.0 * self.meter.load
+            ))
+            .on_hover_text(tr("Szacunek bez bitów wypełniających (bit stuffing)"));
             let dropped = self.connection.as_ref().map_or(0, Connection::dropped);
             if dropped > 0 {
                 ui.separator();
-                ui.colored_label(RED, format!("utracone: {dropped}"));
+                ui.colored_label(RED, t!("utracone: {}", "lost: {}", dropped));
             }
             if let Some((text, is_error)) = &self.notice {
                 ui.separator();
                 let color = if *is_error { RED } else { AMBER };
-                let dismiss = ui.small_button("OK").on_hover_text("Ukryj komunikat").clicked();
+                let dismiss = ui.small_button("OK").on_hover_text(tr("Ukryj komunikat")).clicked();
                 ui.add(egui::Label::new(RichText::new(text).color(color)).truncate())
                     .on_hover_text(text);
                 if dismiss {
@@ -397,13 +556,13 @@ impl App {
     fn view_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             ui.label("RAW");
-            ui.selectable_value(&mut self.settings.grouped, false, "Kolejno");
-            ui.selectable_value(&mut self.settings.grouped, true, "Według ID");
+            ui.selectable_value(&mut self.settings.grouped, false, tr("Kolejno"));
+            ui.selectable_value(&mut self.settings.grouped, true, tr("Według ID"));
             ui.separator();
-            let name = ui.label("Filtr").id;
+            let name = ui.label(tr("Filtr")).id;
             ui.add(
                 egui::TextEdit::singleline(&mut self.filter.text)
-                    .hint_text("ID hex lub nazwa ramki")
+                    .hint_text(tr("ID hex lub nazwa ramki"))
                     .desired_width(160.0),
             )
             .labelled_by(name);
@@ -421,20 +580,40 @@ impl App {
             ui.separator();
             let mut paused = self.paused.is_some();
             if ui
-                .toggle_value(&mut paused, "Pauza")
-                .on_hover_text("Zatrzymuje widok. Ramki są dalej odbierane.")
+                .toggle_value(&mut paused, tr("Pauza"))
+                .on_hover_text(tr("Zatrzymuje widok. Ramki są dalej odbierane."))
                 .clicked()
             {
                 self.paused = paused.then(|| self.store.clone());
                 self.history.set_paused(paused);
                 self.zoom = None;
             }
-            if ui.button("Wyczyść").clicked() {
+            if ui.button(tr("Wyczyść")).clicked() {
                 self.store.clear();
                 self.history.clear();
                 self.zoom = None;
                 self.paused = self.paused.is_some().then(Store::default);
                 self.selection = None;
+            }
+            ui.separator();
+            let text = match &self.recorder {
+                Some(r) => {
+                    RichText::new(t!("Zakończ nagrywanie ({})", "Stop recording ({})", r.frames))
+                        .color(RED)
+                }
+                None => RichText::new(tr("Nagrywaj")),
+            };
+            let hint = tr("Zapisuje wszystkie ramki RX i TX do pliku w formacie candump. \
+                Nagranie można odtworzyć, wybierając je z listy adapterów.");
+            if ui.button(text).on_hover_text(hint).clicked() {
+                self.toggle_recording();
+            }
+            if ui
+                .button(tr("Folder nagrań"))
+                .on_hover_text(recording::folder().display().to_string())
+                .clicked()
+            {
+                open_folder(&recording::folder());
             }
         });
         self.store.set_filter(&self.filter);
@@ -480,12 +659,12 @@ impl App {
         });
 
         let timing: &[(&str, f32)] = if grouped {
-            &[("Liczba", 60.0), ("Okres ms", 64.0)]
+            &[(tr("Liczba"), 60.0), (tr("Okres ms"), 64.0)]
         } else {
-            &[("Czas s", 76.0), ("Δ ms", 60.0)]
+            &[(tr("Czas s"), 76.0), ("Δ ms", 60.0)]
         };
         let content =
-            &[("", 24.0), ("Header", 76.0), ("Typ", 58.0), ("DLC", 32.0), ("Payload", 80.0)];
+            &[("", 24.0), ("Header", 76.0), (tr("Typ"), 58.0), ("DLC", 32.0), ("Payload", 80.0)];
         let columns: Vec<_> = timing.iter().chain(content).copied().collect();
 
         let selected = self.selection;
@@ -575,18 +754,43 @@ impl App {
                     rows.extend(groups.iter().map(|group| TreeRow::Frame(group)));
                 }
             }
+            let mut values = Vec::new();
+            for group in folders.get(&Folder::Status).into_iter().flatten() {
+                if let Decoded::Ok { message, values: decoded, .. } =
+                    vesc::decode(&group.last.frame)
+                {
+                    for (field, value) in message.fields.iter().zip(decoded) {
+                        values.push(TreeRow::Value(field.name(), field.format(value), group));
+                    }
+                }
+            }
+            if !values.is_empty() {
+                let data = (id, Some(Folder::Data));
+                rows.push(TreeRow::Node(data, values.len(), 0));
+                if !self.collapsed.contains(&data) {
+                    rows.extend(values);
+                }
+            }
         }
 
         ui.horizontal(|ui| {
             ui.strong("libVescCan");
-            ui.weak(format!("urządzenia: {}", devices.len()));
+            ui.weak(t!("urządzenia: {}", "devices: {}", devices.len()));
             if !self.inspector_open {
-                ui.weak("· kliknij ramkę, aby zobaczyć wartości");
+                ui.weak(tr("· kliknij ramkę, aby zobaczyć wartości"));
             }
         });
 
-        let columns =
-            [(ID_TITLE, 56.0), ("Ramka", 146.0), ("", 22.0), ("Liczba", 50.0), ("Okres ms", 60.0)];
+        let columns = [
+            (ID_TITLE, 56.0),
+            (tr("Ramka"), 146.0),
+            ("", 22.0),
+            (tr("Liczba"), 50.0),
+            (tr("Okres ms"), 60.0),
+        ];
+        // Values in Data start in the narrow column and are drawn over the next ones.
+        let table_right = ui.max_rect().right();
+        let mut overlay = Vec::new();
         let mut table = table(ui, "tree", &columns);
         if reveal.is_some()
             && let Some(row) = rows.iter().position(
@@ -605,7 +809,7 @@ impl App {
                     if *title == ID_TITLE {
                         toggle_id |= response
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text("Kliknij, aby przełączyć dec / hex")
+                            .on_hover_text(tr("Kliknij, aby przełączyć dec / hex"))
                             .clicked();
                     }
                 }
@@ -629,7 +833,8 @@ impl App {
                             // The ID comes first, because it lies within the cell.
                             cells.push((id_rect, Target::ToggleIdFormat));
                             cells.push((response.interact_rect, target));
-                            let text = RichText::new(format!("rodzaje ramek: {kinds}")).weak();
+                            let text = t!("rodzaje ramek: {}", "kinds of frames: {}", kinds);
+                            let text = RichText::new(text).weak();
                             cells.push((text_cell(&mut row, text), target));
                         } else if let (_, Some(folder)) = node {
                             cells.push((text_cell(&mut row, RichText::new("")), target));
@@ -644,9 +849,40 @@ impl App {
                             });
                             cells.push((response.interact_rect, target));
                         }
-                        for text in ["", &count.to_string(), ""] {
+                        let count = if node.1 == Some(Folder::Data) {
+                            String::new()
+                        } else {
+                            count.to_string()
+                        };
+                        for text in ["", &count, ""] {
                             let text = RichText::new(text).monospace().weak();
                             cells.push((text_cell(&mut row, text), target));
+                        }
+                    }
+                    TreeRow::Value(label, value, group) => {
+                        let record = group.last;
+                        row.set_selected(selected == Some(record.key()));
+                        let target = Target::Select(Selection::Group(record.key()), record);
+                        cells.push((text_cell(&mut row, RichText::new("")), target));
+                        let (_, response) = row.col(|ui| {
+                            ui.add_space(ui.spacing().icon_width + ui.spacing().item_spacing.x);
+                            let text = RichText::new(*label).weak();
+                            ui.add(egui::Label::new(text).selectable(false).truncate())
+                                .on_hover_text(*label);
+                        });
+                        cells.push((response.interact_rect, target));
+                        let (_, response) = row.col(|ui| {
+                            let cell = ui.max_rect();
+                            let clip = egui::Rect::from_min_max(
+                                egui::pos2(cell.left(), ui.clip_rect().top()),
+                                egui::pos2(table_right, ui.clip_rect().bottom()),
+                            );
+                            overlay.push((cell.left_center(), value.clone(), clip));
+                        });
+                        let response = response.on_hover_text(value);
+                        cells.push((response.interact_rect, target));
+                        for _ in 0..2 {
+                            cells.push((text_cell(&mut row, RichText::new("")), target));
                         }
                     }
                     TreeRow::Frame(group) => {
@@ -657,14 +893,15 @@ impl App {
                         let name = match decoded {
                             Decoded::Ok { .. } => RichText::new(name).strong(),
                             Decoded::BadLength { .. } => {
-                                RichText::new(format!("{name} (zła długość)")).color(RED)
+                                RichText::new(t!("{} (zła długość)", "{} (wrong length)", name))
+                                    .color(RED)
                             }
                             Decoded::Invalid { .. } => {
-                                RichText::new(format!("{name} (złe dane)")).color(RED)
+                                RichText::new(t!("{} (złe dane)", "{} (bad data)", name)).color(RED)
                             }
                             // The folder already says that it is unknown.
                             Decoded::Unknown(header) => {
-                                RichText::new(format!("komenda {}", header.command)).weak()
+                                RichText::new(t!("komenda {}", "command {}", header.command)).weak()
                             }
                             Decoded::Foreign => RichText::new(name).weak(),
                         };
@@ -686,6 +923,19 @@ impl App {
                     }
                 });
             });
+        // After the whole table, so that no cell or highlight covers the values.
+        let painter = ui.ctx().layer_painter(ui.layer_id());
+        let font = egui::TextStyle::Monospace.resolve(ui.style());
+        for (pos, value, clip) in overlay {
+            let color = ui.visuals().strong_text_color();
+            painter.with_clip_rect(clip).text(
+                pos,
+                egui::Align2::LEFT_CENTER,
+                value,
+                font.clone(),
+                color,
+            );
+        }
         self.cells[Table::Tree as usize] = cells;
         if toggle_id {
             self.settings.vesc_id_hex = !id_hex;
@@ -749,7 +999,7 @@ impl App {
         match &frame {
             Ok(frame) => {
                 ui.horizontal_wrapped(|ui| {
-                    ui.weak("Wyśle:");
+                    ui.weak(tr("Wyśle:"));
                     ui.monospace(format!(
                         "{}  [{}]  {}",
                         frame.id_hex(),
@@ -766,24 +1016,24 @@ impl App {
         }
         ui.horizontal_wrapped(|ui| {
             let sendable = frame.is_ok() && self.can_transmit();
-            if ui.add_enabled(sendable, egui::Button::new("Wyślij raz")).clicked()
+            if ui.add_enabled(sendable, egui::Button::new(tr("Wyślij raz"))).clicked()
                 && let Ok(frame) = frame
             {
                 self.command(Command::Send(frame));
             }
-            let name = ui.label("Okres").id;
+            let name = ui.label(tr("Okres")).id;
             ui.add(period(&mut self.settings.composer.period_ms)).labelled_by(name);
 
             let editing =
                 self.editing.and_then(|id| self.settings.items.iter().position(|i| i.id == id));
-            if ui.add_enabled(frame.is_ok(), egui::Button::new("Dodaj do listy")).clicked() {
+            if ui.add_enabled(frame.is_ok(), egui::Button::new(tr("Dodaj do listy"))).clicked() {
                 let id = self.settings.items.iter().map(|item| item.id + 1).max().unwrap_or(0);
                 let composer = self.settings.composer.clone();
                 self.settings.items.push(TxItem { id, composer, running: false });
                 self.editing = None;
             }
             if let Some(index) = editing {
-                let save = egui::Button::new(RichText::new("Zapisz zmiany").color(GREEN));
+                let save = egui::Button::new(RichText::new(tr("Zapisz zmiany")).color(GREEN));
                 if ui.add_enabled(frame.is_ok(), save).clicked() {
                     self.settings.items[index].composer = self.settings.composer.clone();
                     self.sync_item(index);
@@ -793,48 +1043,84 @@ impl App {
     }
 
     fn transmit_list(&mut self, ui: &mut egui::Ui) {
-        ui.strong("Lista nadawania");
+        ui.horizontal(|ui| {
+            ui.strong(tr("Lista nadawania"));
+            ui.add_space(12.0);
+            ui.selectable_value(&mut self.settings.tx_values, true, tr("Zadane wartości"))
+                .on_hover_text(tr("Pokaż zadane wartości, np. prąd w A"));
+            ui.selectable_value(&mut self.settings.tx_values, false, "Hex")
+                .on_hover_text(tr("Pokaż ID i bajty ramki"));
+        });
         if self.settings.items.is_empty() {
-            ui.weak("Dodaj ramkę, aby wysyłać ją cyklicznie.");
+            ui.weak(tr("Dodaj ramkę, aby wysyłać ją cyklicznie."));
             return;
         }
         if !self.can_transmit() {
-            ui.weak("Nadawanie wymaga połączenia bez trybu „Tylko nasłuch”.");
+            ui.weak(tr("Nadawanie wymaga połączenia bez trybu „Tylko nasłuch”."));
         }
         let can_transmit = self.can_transmit();
         let mut changed = None;
         let mut removed = None;
         let mut sent: Option<CanFrame> = None;
         egui::ScrollArea::both().id_salt("tx_list").auto_shrink(false).show(ui, |ui| {
-            egui::Grid::new("tx_items").num_columns(7).striped(true).show(ui, |ui| {
+            egui::Grid::new("tx_items").num_columns(9).striped(true).show(ui, |ui| {
                 for (index, item) in self.settings.items.iter_mut().enumerate() {
                     let frame = item.composer.build();
                     let ready = can_transmit && frame.is_ok();
                     ui.add_enabled_ui(ready, |ui| {
-                        if ui.checkbox(&mut item.running, "Cyklicznie").changed() {
+                        if ui.checkbox(&mut item.running, tr("Cyklicznie")).changed() {
                             changed = Some(index);
                         }
                     });
                     if ui.add(period(&mut item.composer.period_ms)).changed() && item.running {
                         changed = Some(index);
                     }
-                    if ui.add_enabled(ready, egui::Button::new("Raz")).clicked() {
+                    if item.composer.can_ramp() {
+                        let c = &mut item.composer;
+                        let toggle = ui.selectable_label(c.ramp, tr("Rampa")).on_hover_text(tr(
+                            "Przy wysyłaniu cyklicznym wartości liczbowe zmieniają się \
+                             stopniowo, od ostatnio wysłanej (lub od zera) do zadanej",
+                        ));
+                        if toggle.clicked() {
+                            c.ramp = !c.ramp;
+                            changed = Some(index);
+                        }
+                        let time = egui::DragValue::new(&mut c.ramp_s)
+                            .range(0.1..=600.0)
+                            .speed(0.05)
+                            .fixed_decimals(1)
+                            .suffix(" s");
+                        let time =
+                            ui.add_enabled(c.ramp, time).on_hover_text(tr("Czas narastania"));
+                        if time.changed() && item.running {
+                            changed = Some(index);
+                        }
+                    } else {
+                        ui.label("");
+                        ui.label("");
+                    }
+                    if ui.add_enabled(ready, egui::Button::new(tr("Raz"))).clicked() {
                         sent = frame.as_ref().ok().copied();
                     }
                     let title = RichText::new(item.composer.title()).strong();
                     ui.label(if item.running { title.color(GREEN) } else { title });
+                    let hex =
+                        |frame: &CanFrame| format!("{}  {}", frame.id_hex(), frame.payload_hex());
                     match &frame {
-                        Ok(frame) => ui
-                            .monospace(format!("{}  {}", frame.id_hex(), frame.payload_hex()))
-                            .on_hover_text(vesc::decode(frame).summary()),
+                        Ok(frame) => match vesc::decode(frame) {
+                            decoded @ Decoded::Ok { .. } if self.settings.tx_values => {
+                                ui.label(decoded.summary()).on_hover_text(hex(frame))
+                            }
+                            decoded => ui.monospace(hex(frame)).on_hover_text(decoded.summary()),
+                        },
                         Err(error) => ui.colored_label(RED, error),
                     };
                     let editing = self.editing == Some(item.id);
-                    if ui.selectable_label(editing, "Edytuj").clicked() {
+                    if ui.selectable_label(editing, tr("Edytuj")).clicked() {
                         self.settings.composer = item.composer.clone();
                         self.editing = Some(item.id);
                     }
-                    if ui.button("Usuń").clicked() {
+                    if ui.button(tr("Usuń")).clicked() {
                         removed = Some(index);
                     }
                     ui.end_row();
@@ -862,6 +1148,7 @@ fn period(value: &mut u32) -> egui::DragValue<'_> {
 impl eframe::App for App {
     /// Also runs while the window is hidden, so that no frames are lost.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        i18n::set_english(self.settings.english);
         self.update_state();
         if self.connection.is_some() || self.scan.is_some() {
             ctx.request_repaint_after(REFRESH);
@@ -869,6 +1156,7 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        i18n::set_english(self.settings.english);
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.stop_all();
         }
@@ -950,6 +1238,19 @@ fn text_cell(row: &mut TableRow<'_, '_>, text: RichText) -> egui::Rect {
     response.interact_rect
 }
 
+/// In the system's file manager. Failures are ignored: the path is in the tooltip.
+fn open_folder(folder: &std::path::Path) {
+    let _ = std::fs::create_dir_all(folder);
+    let program = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let _ = std::process::Command::new(program).arg(folder).spawn();
+}
+
 /// The triangle of a tree node. Clicks are handled by the whole row.
 fn tree_icon(ui: &mut egui::Ui, open: bool) {
     let size = egui::Vec2::splat(ui.spacing().icon_width);
@@ -982,6 +1283,11 @@ mod tests {
             .with_size(size)
             .with_step_dt(0.01)
             .build_eframe(|cc| App { settings, ..App::new(cc) })
+    }
+
+    /// Keeps the values in the tree from adding more labels to look for.
+    fn hide_data(harness: &mut Harness<'_, App>) {
+        harness.state_mut().collapsed.extend((0..=255).map(|id| (id, Some(Folder::Data))));
     }
 
     /// Steps in real time, because the demo bus runs in its own thread.
@@ -1051,6 +1357,7 @@ mod tests {
     #[test]
     fn values_and_charts_appear_only_after_a_click() {
         let mut harness = demo([1400.0, 1400.0]);
+        hide_data(&mut harness);
         harness.state_mut().settings.grouped = true;
         click(&mut harness, "Połącz");
         run(&mut harness, 500);
@@ -1125,6 +1432,7 @@ mod tests {
 
         // The tree looks the same whichever way RAW is shown.
         let mut harness = demo([1400.0, 1000.0]);
+        hide_data(&mut harness);
         click(&mut harness, "Połącz");
         run(&mut harness, 900);
         let (status_1, status_4) = (rows(&harness, "STATUS_1"), rows(&harness, "STATUS_4"));
@@ -1171,14 +1479,125 @@ mod tests {
         click(&mut harness, "Według ID");
         click(&mut harness, "00000917");
         run(&mut harness, 60);
-        assert!(harness.state().collapsed.is_empty());
+        let collapsed = &harness.state().collapsed;
+        assert!(
+            !collapsed.contains(&(23, None)) && !collapsed.contains(&(23, Some(Folder::Status)))
+        );
 
         // A frame in the tree shows its latest values.
+        hide_data(&mut harness);
+        run(&mut harness, 60);
         harness.query_all_by_label("STATUS_11").next().unwrap().click();
         run(&mut harness, 60);
         let (selection, _) = harness.state().selection.unwrap();
         assert!(matches!(selection, Selection::Group(Key { id: 0x2928, .. })));
         harness.get_by_label("najnowsza ramka");
+    }
+
+    /// Texts with Polish letters on the screen. Plain words without them are
+    /// caught by reading the English screenshots.
+    fn polish_texts(harness: &Harness<'_, App>) -> Vec<String> {
+        let polish = |text: &str| text.chars().any(|c| "ąćęłńóśźżĄĆĘŁŃÓŚŹŻ„”".contains(c));
+        let mut found: Vec<String> = harness
+            .query_all(egui_kittest::kittest::By::new().predicate(move |node| {
+                [node.label(), node.value()].into_iter().flatten().any(|t| polish(&t))
+            }))
+            .map(|node| {
+                use egui_kittest::kittest::NodeT;
+                let node = node.accesskit_node();
+                format!("{:?} {:?}", node.label(), node.value())
+            })
+            .collect();
+        found.sort();
+        found.dedup();
+        found
+    }
+
+    #[test]
+    fn english_leaves_no_polish_on_the_screen() {
+        let mut harness = demo([1600.0, 1400.0]);
+        harness.state_mut().settings.english = true;
+        harness.run_steps(2);
+        click(&mut harness, "Connect");
+        run(&mut harness, 700);
+        let mut found = polish_texts(&harness);
+        harness.query_all_by_label("STATUS_1").next().unwrap().click();
+        run(&mut harness, 100);
+        found.extend(polish_texts(&harness));
+        for message in vesc::MESSAGES {
+            let id = message.device.unwrap_or(1);
+            let values = message.fields.iter().map(vesc::Field::initial).collect();
+            let composer = &mut harness.state_mut().settings.composer;
+            *composer =
+                Composer { command: message.command, vesc_id: id, values, ..Composer::default() };
+            harness.run_steps(3);
+            found.extend(polish_texts(&harness));
+        }
+        // Errors and notes.
+        harness.state_mut().settings.composer.values[0] = 1e9;
+        harness.state_mut().closed(Some("x".into()));
+        harness.run_steps(3);
+        found.extend(polish_texts(&harness));
+        found.sort();
+        found.dedup();
+        assert!(found.is_empty(), "{found:#?}");
+    }
+
+    #[test]
+    fn frames_are_recorded_and_played_back() {
+        let mut harness = demo([1400.0, 900.0]);
+        click(&mut harness, "Połącz");
+        click(&mut harness, "Nagrywaj");
+        run(&mut harness, 400);
+        let recorded = harness.state().recorder.as_ref().unwrap().frames;
+        assert!(recorded > 20, "{recorded}");
+        harness.state_mut().toggle_recording();
+        let path = harness.state().notice.clone().unwrap().0;
+        let path = std::path::PathBuf::from(path.split(" w ").nth(1).unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count() as u64, recorded);
+
+        click(&mut harness, "Rozłącz");
+        run(&mut harness, 200);
+        harness.state_mut().adapters = vec![Adapter::Replay { path: path.clone() }];
+        harness.state_mut().settings.adapter = harness.state().adapters[0].key();
+        harness.state_mut().store.clear();
+        harness.state_mut().scan = None;
+        harness.state_mut().connect();
+        run(&mut harness, 800);
+        let store = &harness.state().store;
+        let (app, total) = (harness.state(), store.rx + store.tx);
+        assert!(total >= recorded, "{total} of {recorded}, {:?} {}", app.notice, app.connected);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_lost_adapter_is_reconnected_with_transmission_stopped() {
+        let mut harness = demo([1400.0, 900.0]);
+        click(&mut harness, "Połącz");
+        run(&mut harness, 200);
+        let app = harness.state_mut();
+        let composer = Composer::default();
+        app.settings.items.push(TxItem { id: 1, composer, running: true });
+        app.sync_item(0);
+        // What the worker reports when the adapter disappears.
+        app.connection = None;
+        app.closed(Some("urządzenie odłączone".into()));
+        run(&mut harness, 100);
+        assert!(harness.state().reconnect.is_some());
+        harness.get_by_label("ponowne łączenie…");
+        let (notice, _) = harness.state().notice.clone().unwrap();
+        assert!(notice.contains("urządzenie odłączone"), "{notice}");
+
+        run(&mut harness, 2500);
+        let app = harness.state();
+        assert!(app.connected && app.reconnect.is_none());
+        assert!(app.settings.items.iter().all(|item| !item.running));
+        assert!(app.notice.as_ref().unwrap().0.contains("zresetowane"));
+
+        // A connection closed on request is not restored.
+        click(&mut harness, "Rozłącz");
+        run(&mut harness, 1500);
+        assert!(harness.state().connection.is_none() && harness.state().reconnect.is_none());
     }
 
     #[test]
@@ -1430,5 +1849,20 @@ mod tests {
         click(&mut harness, "Kolejno");
         run(&mut harness, 300);
         harness.render().unwrap().save("target/screenshots/small.png").unwrap();
+
+        harness.set_size(egui::vec2(1400.0, 900.0));
+        harness.state_mut().settings.english = true;
+        harness.state_mut().settings.grouped = true;
+        run(&mut harness, 100);
+        harness.query_all_by_label("00002B92").next().unwrap().click();
+        harness.state_mut().settings.composer =
+            Composer { command: 103, vesc_id: 0x92, values: Vec::new(), ..Composer::default() };
+        run(&mut harness, 300);
+        harness.render().unwrap().save("target/screenshots/english.png").unwrap();
+        harness.state_mut().settings.composer =
+            Composer { command: 31, vesc_id: 0x90, values: Vec::new(), ..Composer::default() };
+        harness.query_all_by_label("00001F90").next().unwrap().click();
+        run(&mut harness, 300);
+        harness.render().unwrap().save("target/screenshots/english_battery.png").unwrap();
     }
 }

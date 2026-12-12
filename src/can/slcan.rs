@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 use super::{BITRATES, Bus, BusEvent, SendError};
 use crate::frame::CanFrame;
+use crate::i18n::tr;
+use crate::t;
 
 /// Longest valid line is a 64-byte CAN FD frame (138 characters).
 const MAX_LINE: usize = 160;
@@ -23,15 +25,19 @@ pub fn open(port: &str, bitrate: u32, listen_only: bool) -> Result<Box<dyn Bus>,
         .timeout(Duration::from_millis(2))
         .dtr_on_open(true)
         .open()
-        .map_err(|e| format!("Nie można otworzyć {port}: {e}{}", permission_hint(&e)))?;
+        .map_err(|e| {
+            t!("Nie można otworzyć {}: {}{}", "Cannot open {}: {}{}", port, e, permission_hint(&e))
+        })?;
     Ok(Box::new(Slcan::start(serial, bitrate, listen_only)?))
 }
 
 fn permission_hint(error: &serialport::Error) -> &'static str {
     let denied = matches!(error.kind, serialport::ErrorKind::Io(io::ErrorKind::PermissionDenied));
     match (denied, cfg!(target_os = "linux")) {
-        (true, true) => ". Dodaj użytkownika do grupy dialout (Arch: uucp) i zaloguj się ponownie",
-        (true, false) => ". Port może być używany przez inny program",
+        (true, true) => {
+            tr(". Dodaj użytkownika do grupy dialout (Arch: uucp) i zaloguj się ponownie")
+        }
+        (true, false) => tr(". Port może być używany przez inny program"),
         _ => "",
     }
 }
@@ -43,10 +49,9 @@ struct Slcan<P: Read + Write> {
 
 impl<P: Read + Write> Slcan<P> {
     fn start(port: P, bitrate: u32, listen_only: bool) -> Result<Self, String> {
-        let speed = BITRATES
-            .iter()
-            .position(|b| *b == bitrate)
-            .ok_or_else(|| format!("SLCAN nie obsługuje {bitrate} bit/s"))?;
+        let speed = BITRATES.iter().position(|b| *b == bitrate).ok_or_else(|| {
+            t!("SLCAN nie obsługuje {} bit/s", "SLCAN does not support {} bit/s", bitrate)
+        })?;
         let mut bus = Self { port, parser: Parser::default() };
 
         // The first C may be swallowed by a half-written line left in the
@@ -60,7 +65,7 @@ impl<P: Read + Write> Slcan<P> {
         let rejected = bus.drain(Duration::from_millis(100))?;
         if listen_only && rejected {
             // Opening anyway would put an active node on the bus.
-            return Err("Adapter odrzucił tryb nasłuchu (M1), kanał nie został otwarty".into());
+            return Err(tr("Adapter odrzucił tryb nasłuchu (M1), kanał nie został otwarty").into());
         }
         bus.write_line("O")?;
         Ok(bus)
@@ -75,10 +80,10 @@ impl<P: Read + Write> Slcan<P> {
             match self.port.write(&bytes[sent..]) {
                 Ok(n) => sent += n,
                 Err(e) if is_transient(&e) => {}
-                Err(e) => return Err(format!("Błąd zapisu do portu: {e}")),
+                Err(e) => return Err(t!("Błąd zapisu do portu: {}", "Port write error: {}", e)),
             }
             if sent < bytes.len() && Instant::now() >= deadline {
-                return Err("Adapter nie odbiera danych (przekroczony czas zapisu)".into());
+                return Err(tr("Adapter nie odbiera danych (przekroczony czas zapisu)").into());
             }
         }
         Ok(())
@@ -88,10 +93,14 @@ impl<P: Read + Write> Slcan<P> {
         let mut buffer = [0; 4096];
         match self.port.read(&mut buffer) {
             // A serial port never reports end-of-file while it is connected.
-            Ok(0) => Err("Adapter został odłączony".into()),
+            Ok(0) => Err(tr("Adapter został odłączony").into()),
             Ok(n) => Ok(self.parser.push(&buffer[..n])),
             Err(e) if is_transient(&e) => Ok(Vec::new()),
-            Err(e) => Err(format!("Utracono połączenie z adapterem: {e}")),
+            Err(e) => Err(t!(
+                "Utracono połączenie z adapterem: {}",
+                "Lost the connection to the adapter: {}",
+                e
+            )),
         }
     }
 
@@ -115,9 +124,9 @@ impl<P: Read + Write + Send> Bus for Slcan<P> {
     fn poll(&mut self, _timeout: Duration, out: &mut Vec<BusEvent>) -> Result<(), String> {
         out.extend(self.read()?.into_iter().map(|line| match line {
             Line::Frame(frame) => BusEvent::Rx(frame),
-            Line::Rejected => BusEvent::Warning("Adapter odrzucił polecenie (BELL)".into()),
-            Line::Fd => BusEvent::Warning("Pominięto ramkę CAN FD".into()),
-            Line::Malformed => BusEvent::Warning("Uszkodzona linia SLCAN".into()),
+            Line::Rejected => BusEvent::Warning(tr("Adapter odrzucił polecenie (BELL)").into()),
+            Line::Fd => BusEvent::Warning(tr("Pominięto ramkę CAN FD").into()),
+            Line::Malformed => BusEvent::Warning(tr("Uszkodzona linia SLCAN").into()),
         }));
         Ok(())
     }

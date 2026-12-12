@@ -1,5 +1,8 @@
 //! Classic CAN frames. CAN FD is out of scope: libVescCan only uses classic frames.
 
+use crate::i18n::tr;
+use crate::t;
+
 use serde::{Deserialize, Serialize};
 
 pub const MAX_STD_ID: u32 = 0x7FF;
@@ -19,7 +22,11 @@ pub struct CanFrame {
 impl CanFrame {
     pub fn data(id: u32, extended: bool, payload: &[u8]) -> Result<Self, String> {
         if payload.len() > 8 {
-            return Err(format!("Payload ma {} bajtów, maksimum to 8", payload.len()));
+            return Err(t!(
+                "Payload ma {} bajtów, maksimum to 8",
+                "The payload has {} bytes, the maximum is 8",
+                payload.len()
+            ));
         }
         let mut data = [0; 8];
         data[..payload.len()].copy_from_slice(payload);
@@ -28,7 +35,7 @@ impl CanFrame {
 
     pub fn remote(id: u32, extended: bool, dlc: u8) -> Result<Self, String> {
         if dlc > 8 {
-            return Err("DLC ramki RTR może wynosić 0–8".into());
+            return Err(tr("DLC ramki RTR może wynosić 0–8").into());
         }
         Self::checked(id, extended, true, dlc, [0; 8])
     }
@@ -36,7 +43,12 @@ impl CanFrame {
     fn checked(id: u32, extended: bool, rtr: bool, dlc: u8, data: [u8; 8]) -> Result<Self, String> {
         let max = if extended { MAX_EXT_ID } else { MAX_STD_ID };
         if id > max {
-            return Err(format!("ID 0x{id:X} przekracza maksimum 0x{max:X}"));
+            return Err(t!(
+                "ID 0x{:X} przekracza maksimum 0x{:X}",
+                "ID 0x{:X} exceeds the maximum 0x{:X}",
+                id,
+                max
+            ));
         }
         Ok(Self { id, extended, rtr, dlc, data })
     }
@@ -88,7 +100,11 @@ pub fn parse_hex_bytes(text: &str) -> Result<Vec<u8>, String> {
             continue;
         }
         if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(format!("„{token}” to nie jest zapis szesnastkowy"));
+            return Err(t!(
+                "„{}” to nie jest zapis szesnastkowy",
+                "\"{}\" is not hexadecimal",
+                token
+            ));
         }
         if digits.len() == 1 {
             bytes.push(u8::from_str_radix(digits, 16).unwrap());
@@ -97,7 +113,11 @@ pub fn parse_hex_bytes(text: &str) -> Result<Vec<u8>, String> {
                 bytes.push(u8::from_str_radix(&digits[i..i + 2], 16).unwrap());
             }
         } else {
-            return Err(format!("„{token}” ma nieparzystą liczbę cyfr"));
+            return Err(t!(
+                "„{}” ma nieparzystą liczbę cyfr",
+                "\"{}\" has an odd number of digits",
+                token
+            ));
         }
     }
     Ok(bytes)
@@ -107,9 +127,9 @@ pub fn parse_hex_id(text: &str) -> Result<u32, String> {
     let text = text.trim();
     let digits = text.strip_prefix("0x").or(text.strip_prefix("0X")).unwrap_or(text);
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("Podaj ID szesnastkowo, np. 00000117".into());
+        return Err(tr("Podaj ID szesnastkowo, np. 00000117").into());
     }
-    u32::from_str_radix(digits, 16).map_err(|_| "ID jest za długie".into())
+    u32::from_str_radix(digits, 16).map_err(|_| tr("ID jest za długie").into())
 }
 
 #[cfg(test)]

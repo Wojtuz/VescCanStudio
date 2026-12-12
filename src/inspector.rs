@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::frame::Direction;
 use crate::history::{History, Signal};
+use crate::i18n::tr;
 use crate::store::Record;
+use crate::t;
 use crate::vesc::{self, Decoded, Field, Header, Kind, Message};
 
 const LINE: Color32 = Color32::from_rgb(0x39, 0x87, 0xE5);
@@ -74,9 +76,9 @@ pub fn ui(
 ) -> Option<Action> {
     let mut action = None;
     ui.horizontal(|ui| {
-        ui.strong("Szczegóły");
+        ui.strong(tr("Szczegóły"));
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-            if ui.small_button("Zamknij").clicked() {
+            if ui.small_button(tr("Zamknij")).clicked() {
                 action = Some(Action::Close);
             }
         });
@@ -93,10 +95,14 @@ pub fn ui(
                 ui.add_space(6.0);
                 values_ui(ui, settings, subject, message, &values);
                 if !message.note.is_empty() {
-                    ui.weak(message.note);
+                    ui.weak(tr(message.note));
                 }
                 if extra_bytes > 0 {
-                    ui.weak(format!("Dodatkowe bajty na końcu: {extra_bytes}"));
+                    ui.weak(t!(
+                        "Dodatkowe bajty na końcu: {}",
+                        "Extra bytes at the end: {}",
+                        extra_bytes
+                    ));
                 }
                 // Read again, so that a click takes effect at once.
                 signals = settings.pinned.clone();
@@ -112,7 +118,7 @@ pub fn ui(
                 ui.label(decoded.summary());
             }
         } else {
-            ui.weak("Kliknij ramkę, aby zobaczyć jej wartości.");
+            ui.weak(tr("Kliknij ramkę, aby zobaczyć jej wartości."));
         }
         signals.retain(|signal| signal.describe().is_some());
 
@@ -120,11 +126,11 @@ pub fn ui(
         ui.separator();
         toolbar(ui, settings, zoom, history);
         if signals.is_empty() {
-            ui.weak("Brak wykresów. Wybierz dane w kolumnie „Wykres”.");
+            ui.weak(tr("Brak wykresów. Wybierz dane w kolumnie „Wykres”."));
             return;
         }
         let Some((start, end)) = history.range() else {
-            ui.weak("Brak zapisanych danych.");
+            ui.weak(tr("Brak zapisanych danych."));
             return;
         };
         let window = zoom.unwrap_or((start.min(end - 1.0), end));
@@ -145,12 +151,12 @@ fn frame_ui(ui: &mut egui::Ui, subject: &Subject) -> bool {
         ui.label(RichText::new(vesc::decode(frame).name()).heading().strong());
         ui.weak(direction(subject.record.direction));
         if subject.live {
-            ui.weak("najnowsza ramka");
+            ui.weak(tr("najnowsza ramka"));
         } else {
-            ui.weak(format!("ramka z {:.4} s", subject.record.time));
+            ui.weak(t!("ramka z {:.4} s", "frame at {:.4} s", subject.record.time));
             follow = ui
-                .small_button("Pokaż najnowszą")
-                .on_hover_text("Wartości będą się zmieniać z każdą nową ramką")
+                .small_button(tr("Pokaż najnowszą"))
+                .on_hover_text(tr("Wartości będą się zmieniać z każdą nową ramką"))
                 .clicked();
         }
     });
@@ -159,15 +165,18 @@ fn frame_ui(ui: &mut egui::Ui, subject: &Subject) -> bool {
         ui.monospace(format!("0x{}", frame.id_hex()));
         ui.weak(frame.kind());
         if let Some(Header { command, vesc_id }) = Header::of(frame) {
-            ui.label(format!(
-                "komenda 0x{command:02X} ({command}), VESC ID 0x{vesc_id:02X} ({vesc_id})"
+            ui.label(t!(
+                "komenda 0x{0:02X} ({0}), VESC ID 0x{1:02X} ({1})",
+                "command 0x{0:02X} ({0}), VESC ID 0x{1:02X} ({1})",
+                command,
+                vesc_id
             ));
         }
     });
     ui.horizontal_wrapped(|ui| {
         ui.weak("Payload");
         ui.monospace(format!("[{}] {}", frame.dlc, frame.payload_hex()));
-        if ui.small_button("Kopiuj").clicked() {
+        if ui.small_button(tr("Kopiuj")).clicked() {
             let text = format!("{}#{}", frame.id_hex(), frame.payload_hex().replace(' ', ""));
             ui.copy_text(text);
         }
@@ -193,7 +202,7 @@ fn values_ui(
                 if matches!(field.kind, Kind::Flags(_)) {
                     continue;
                 }
-                ui.label(field.label);
+                ui.label(field.name());
                 ui.label(big(field.format(*value)));
                 if field.is_numeric() {
                     chart_choice(ui, settings, message, Signal { key, field: index });
@@ -206,7 +215,7 @@ fn values_ui(
     for (field, value) in message.fields.iter().zip(values) {
         if let Kind::Flags(bits) = field.kind {
             ui.add_space(4.0);
-            ui.label(field.label);
+            ui.label(field.name());
             for (name, meaning) in vesc::active_flags(bits, *value) {
                 ui.horizontal_wrapped(|ui| {
                     ui.add_space(14.0);
@@ -228,15 +237,15 @@ fn chart_choice(
     let hidden = (message.command, signal.field);
     let pinned = settings.pinned.contains(&signal);
     let mut shown = pinned || !settings.hidden.contains(&hidden);
-    if ui.add_enabled(!pinned, egui::Checkbox::new(&mut shown, "Wykres")).changed() {
+    if ui.add_enabled(!pinned, egui::Checkbox::new(&mut shown, tr("Wykres"))).changed() {
         settings.hidden.retain(|h| *h != hidden);
         if !shown {
             settings.hidden.push(hidden);
         }
     }
     if ui
-        .selectable_label(pinned, "Przypnij")
-        .on_hover_text("Wykres zostanie widoczny po kliknięciu innej ramki")
+        .selectable_label(pinned, tr("Przypnij"))
+        .on_hover_text(tr("Wykres zostanie widoczny po kliknięciu innej ramki"))
         .clicked()
     {
         settings.pinned.retain(|s| *s != signal);
@@ -253,7 +262,7 @@ fn toolbar(
     history: &History,
 ) {
     ui.horizontal_wrapped(|ui| {
-        let name = ui.label("Czas zapisu").id;
+        let name = ui.label(tr("Czas zapisu")).id;
         let current = DURATIONS.iter().find(|(seconds, _)| *seconds == settings.seconds);
         egui::ComboBox::from_id_salt("recording")
             .width(75.0)
@@ -267,18 +276,18 @@ fn toolbar(
             })
             .response
             .labelled_by(name)
-            .on_hover_text(
+            .on_hover_text(tr(
                 "Dotyczy wszystkich ramek libVescCan. Skrócenie usuwa starsze dane. \
                  Zapis jest tylko w pamięci.",
-            );
+            ));
         if let Some((start, end)) = history.range() {
-            ui.weak(format!("zapisano {}", duration(end - start)));
+            ui.weak(t!("zapisano {}", "recorded {}", duration(end - start)));
         }
-        if zoom.is_some() && ui.button("Cały zapis").clicked() {
+        if zoom.is_some() && ui.button(tr("Cały zapis")).clicked() {
             *zoom = None;
         }
     });
-    ui.weak("Przeciąganie: przesuwanie, Ctrl + kółko: przybliżanie, dwuklik: cały zapis.");
+    ui.weak(tr("Przeciąganie: przesuwanie, Ctrl + kółko: przybliżanie, dwuklik: cały zapis."));
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -310,12 +319,12 @@ fn chart(
             vesc_id(signal.key.id as u8, id_hex),
             direction(signal.key.direction)
         ));
-        if settings.pinned.contains(&signal) && ui.small_button("Odepnij").clicked() {
+        if settings.pinned.contains(&signal) && ui.small_button(tr("Odepnij")).clicked() {
             settings.pinned.retain(|s| *s != signal);
         }
     });
     ui.weak(if empty {
-        "brak danych w tym zakresie".into()
+        tr("brak danych w tym zakresie").into()
     } else {
         format!("min {}, max {}", field.format(low), field.format(high))
     });
@@ -360,9 +369,9 @@ fn chart(
                 plot.vline(VLine::new("", time).color(MARKER).allow_hover(false));
             }
             if points.len() < MARKERS_BELOW {
-                plot.points(Points::new(field.label, points.clone()).color(LINE).radius(4.0));
+                plot.points(Points::new(field.name(), points.clone()).color(LINE).radius(4.0));
             }
-            plot.line(Line::new(field.label, points).color(LINE).width(2.0));
+            plot.line(Line::new(field.name(), points).color(LINE).width(2.0));
         });
 
     let response = plot.response;
@@ -380,9 +389,9 @@ fn chart(
 
 fn title(field: &Field) -> String {
     if field.unit.is_empty() {
-        field.label.into()
+        field.name().into()
     } else {
-        format!("{} [{}]", field.label, field.unit)
+        format!("{} [{}]", field.name(), field.unit)
     }
 }
 

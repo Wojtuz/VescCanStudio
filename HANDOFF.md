@@ -91,6 +91,9 @@ błędem „Odmowa dostępu” podczas budowania wersji release.
 | `src/can/slcan.rs` | SLCAN przez port szeregowy |
 | `src/can/gsusb.rs` | candleLight (gs_usb) bezpośrednio przez USB |
 | `src/can/demo.rs` | symulowana magistrala |
+| `src/can/replay.rs` | odtwarzanie nagrania jako „adapter” |
+| `src/recording.rs` | nagrywanie ramek do pliku candump i odczyt takich plików |
+| `src/i18n.rs` | tłumaczenia na angielski: tabela par i makro `t!` |
 | `src/store.rs` | historia 100 000 ramek, grupy, filtr i podział na urządzenia |
 | `src/history.rs` | wartości w czasie dla wykresów, osobno od historii ramek |
 | `src/inspector.rs` | panel „Szczegóły” i wykresy |
@@ -102,6 +105,21 @@ Przepływ danych: adapter → wątek połączenia → kolejka zdarzeń →
 `App::update_state` → `Store` (tabele) i `History` (wykresy). Polecenia
 z interfejsu wracają do wątku osobną kolejką. Kolejka zdarzeń ma limit,
 a ramki pominięte po jego przekroczeniu są liczone.
+
+Bezpieczeństwo nadawania jest w wątku połączenia (`src/can/mod.rs`): rampa
+(`Ramp`) liczy kolejne wartości przy każdym wysłaniu, a `StopAll` wysyła raz
+zero (`vesc::zero_of`) do każdego ID, któremu zadawano duty, prąd, hamowanie
+lub RPM. To samo dzieje się przy rozłączeniu i zamknięciu programu
+(`Worker::close`). Ponowne łączenie jest w `App` (`Reconnect`): wątek po błędzie się
+kończy, więc wszystkie cykle znikają same, a program co sekundę szuka tego
+samego adaptera.
+
+**Tłumaczenia.** Tekstem źródłowym jest polski. `tr("…")` zwraca tekst
+angielski z tabeli w `src/i18n.rs`, gdy włączony jest angielski. Teksty
+z parametrami pisze się `t!("polski {}", "English {}", x)`. Każdy nowy tekst
+w interfejsie trzeba dopisać do tabeli. Test
+`english_leaves_no_polish_on_the_screen` szuka polskich liter na ekranie, ale
+polskich słów bez takich liter nie wykryje.
 
 ## Pułapki
 
@@ -160,7 +178,7 @@ a ramki pominięte po jego przekroczeniu są liczone.
 
 ## Co sprawdzono
 
-Dokładny stan jest w [README.md](README.md#what-was-tested). W skrócie:
+W skrócie:
 
 - **Windows:** testy, clippy, budowanie release i uruchomienie.
 - **Linux:** testy w WSL na wersjach debug i release, zbudowanych na Windowsie
@@ -178,8 +196,10 @@ Dokładny stan jest w [README.md](README.md#what-was-tested). W skrócie:
   ramek. Program użyty do tego testu nie jest częścią repozytorium. Kompilator
   Zig w trybie debug sam włącza UBSan, który przerywa program błędem
   `Illegal instruction`. Nie wyłączaj go, tylko znajdź przyczynę.
-- **Nie sprawdzono:** żadnego adaptera, pełnego obciążenia magistrali,
-  godzinnego zapisu, przybliżania wykresów Ctrl + kółkiem ani dwukliku.
+- **Sprzęt:** właściciel sprawdził działanie z adapterami.
+- **Nie sprawdzono:** pełnego obciążenia magistrali, godzinnego zapisu,
+  przybliżania wykresów Ctrl + kółkiem ani dwukliku. Zera po Esc, rampa,
+  ponowne łączenie i nagrywanie mają testy tylko na symulowanej magistrali.
 
 Do kompilacji na inne systemy dodano przez `rustup` targety
 `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin` i `x86_64-apple-darwin`.
@@ -196,7 +216,7 @@ zlinkowano Zigiem dla glibc 2.28. Przy kompilacji na inny system podawaj
 
 ## Następne kroki
 
-1. Test SLCAN i candleLight z prawdziwym CANable, najpierw w trybie
-   „Tylko nasłuch”.
+1. Sprawdzenie na sprzęcie zer po Esc, rampy i ponownego łączenia po
+   wyjęciu kabla, dla SLCAN i candleLight.
 2. Budowanie i uruchomienie na macOS i zwykłym Linuksie, najlepiej od razu w CI.
 3. Dalsze zmiany według [POMYSLY.md](POMYSLY.md).

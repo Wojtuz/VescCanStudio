@@ -13,6 +13,8 @@ use nusb::{DeviceInfo, Endpoint, Interface, MaybeFuture};
 
 use super::{Bus, BusEvent, BusState, SendError};
 use crate::frame::CanFrame;
+use crate::i18n::tr;
+use crate::t;
 
 /// Vendor and product IDs accepted by the Linux driver.
 const KNOWN_IDS: &[(u16, u16)] = &[
@@ -54,15 +56,18 @@ pub fn open(info: &DeviceInfo, bitrate: u32, listen_only: bool) -> Result<Box<dy
     let device = info.open().wait().map_err(|e| open_error(&e))?;
     // macOS leaves vendor-specific devices unconfigured.
     if device.active_configuration().is_err() {
-        device
-            .set_configuration(1)
-            .wait()
-            .map_err(|e| format!("Nie można skonfigurować adaptera: {e}"))?;
+        device.set_configuration(1).wait().map_err(|e| {
+            t!("Nie można skonfigurować adaptera: {}", "Cannot configure the adapter: {}", e)
+        })?;
     }
     let (number, address_in, address_out) = {
-        let config = device
-            .active_configuration()
-            .map_err(|e| format!("Nie można odczytać konfiguracji adaptera: {e}"))?;
+        let config = device.active_configuration().map_err(|e| {
+            t!(
+                "Nie można odczytać konfiguracji adaptera: {}",
+                "Cannot read the adapter configuration: {}",
+                e
+            )
+        })?;
         config
             .interface_alt_settings()
             .filter(|i| i.class() == 0xFF && i.alternate_setting() == 0)
@@ -76,7 +81,7 @@ pub fn open(info: &DeviceInfo, bitrate: u32, listen_only: bool) -> Result<Box<dy
                 };
                 Some((i.interface_number(), bulk(UsbDirection::In)?, bulk(UsbDirection::Out)?))
             })
-            .ok_or("To urządzenie nie ma interfejsu gs_usb")?
+            .ok_or(tr("To urządzenie nie ma interfejsu gs_usb"))?
     };
     // On Linux this takes the device over from the kernel's gs_usb driver (its
     // canX disappears); nusb hands it back when the interface is dropped.
@@ -92,11 +97,11 @@ pub fn open(info: &DeviceInfo, bitrate: u32, listen_only: bool) -> Result<Box<dy
     bus.control_out(REQ_HOST_FORMAT, 1, &0x0000_BEEFu32.to_le_bytes())?;
     let limits = bus.read_limits()?;
     if listen_only && limits.features & FLAG_LISTEN_ONLY == 0 {
-        return Err("Ten adapter nie obsługuje trybu nasłuchu".into());
+        return Err(tr("Ten adapter nie obsługuje trybu nasłuchu").into());
     }
-    let timing = limits
-        .timing(bitrate)
-        .ok_or_else(|| format!("Adapter nie potrafi ustawić {bitrate} bit/s"))?;
+    let timing = limits.timing(bitrate).ok_or_else(|| {
+        t!("Adapter nie potrafi ustawić {} bit/s", "The adapter cannot set {} bit/s", bitrate)
+    })?;
     bus.set_mode(MODE_RESET, 0)?;
     bus.control_out(REQ_BITTIMING, 0, &timing.to_bytes())?;
 
@@ -118,7 +123,7 @@ fn open_error(error: &nusb::Error) -> String {
     } else {
         "Zamknij inne programy używające adaptera i podłącz go ponownie."
     };
-    format!("Nie można otworzyć adaptera: {error}. {hint}")
+    t!("Nie można otworzyć adaptera: {}. {}", "Cannot open the adapter: {}. {}", error, hint)
 }
 
 struct GsUsb {
@@ -140,10 +145,14 @@ impl GsUsb {
             index: self.interface.interface_number().into(),
             data,
         };
-        self.interface
-            .control_out(setup, CONTROL_TIMEOUT)
-            .wait()
-            .map_err(|e| format!("Adapter odrzucił konfigurację ({request}): {e}"))
+        self.interface.control_out(setup, CONTROL_TIMEOUT).wait().map_err(|e| {
+            t!(
+                "Adapter odrzucił konfigurację ({}): {}",
+                "The adapter rejected the configuration ({}): {}",
+                request,
+                e
+            )
+        })
     }
 
     fn read_limits(&self) -> Result<Limits, String> {
@@ -155,12 +164,14 @@ impl GsUsb {
             index: self.interface.interface_number().into(),
             length: 40,
         };
-        let data = self
-            .interface
-            .control_in(setup, CONTROL_TIMEOUT)
-            .wait()
-            .map_err(|e| format!("Nie można odczytać parametrów adaptera: {e}"))?;
-        Limits::parse(&data).ok_or_else(|| "Adapter zwrócił niepełne parametry".into())
+        let data = self.interface.control_in(setup, CONTROL_TIMEOUT).wait().map_err(|e| {
+            t!(
+                "Nie można odczytać parametrów adaptera: {}",
+                "Cannot read the adapter parameters: {}",
+                e
+            )
+        })?;
+        Limits::parse(&data).ok_or_else(|| tr("Adapter zwrócił niepełne parametry").into())
     }
 
     fn set_mode(&self, mode: u32, flags: u32) -> Result<(), String> {
@@ -175,20 +186,28 @@ impl Bus for GsUsb {
     fn poll(&mut self, timeout: Duration, out: &mut Vec<BusEvent>) -> Result<(), String> {
         while self.tx.pending() > 0 {
             let Some(done) = self.tx.wait_next_complete(Duration::ZERO) else { break };
-            done.status.map_err(|e| format!("Błąd wysyłania USB: {e}"))?;
+            done.status.map_err(|e| t!("Błąd wysyłania USB: {}", "USB send error: {}", e))?;
         }
         let mut wait = timeout;
         // Bounded, so that a saturated bus cannot starve transmission.
         for _ in 0..RX_TRANSFERS {
             let Some(done) = self.rx.wait_next_complete(wait) else { break };
-            done.status.map_err(|e| format!("Utracono połączenie z adapterem: {e}"))?;
+            done.status.map_err(|e| {
+                t!(
+                    "Utracono połączenie z adapterem: {}",
+                    "Lost the connection to the adapter: {}",
+                    e
+                )
+            })?;
             match parse(&done.buffer) {
                 Some(Incoming::Echo(slot)) => {
                     out.extend(self.slots.get_mut(slot).and_then(Option::take).map(BusEvent::Tx));
                 }
                 Some(Incoming::Event(event, overflow)) => {
                     if overflow {
-                        out.push(BusEvent::Warning("Adapter zgubił ramki (przepełnienie)".into()));
+                        out.push(BusEvent::Warning(
+                            tr("Adapter zgubił ramki (przepełnienie)").into(),
+                        ));
                     }
                     out.extend(event);
                 }
@@ -263,7 +282,7 @@ fn parse(raw: &[u8]) -> Option<Incoming> {
     }
     let overflow = flags & FRAME_OVERFLOW != 0;
     if flags & FRAME_FD != 0 {
-        let warning = BusEvent::Warning("Pominięto ramkę CAN FD".into());
+        let warning = BusEvent::Warning(tr("Pominięto ramkę CAN FD").into());
         return Some(Incoming::Event(Some(warning), overflow));
     }
     let data = raw.get(12..FRAME_LEN)?;

@@ -2,9 +2,11 @@
 
 mod demo;
 mod gsusb;
+mod replay;
 mod slcan;
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -13,6 +15,9 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TryRecvError, bounde
 use nusb::MaybeFuture;
 
 use crate::frame::{CanFrame, Direction};
+use crate::i18n::tr;
+use crate::t;
+use crate::vesc::{self, Message};
 
 /// Indexes are the SLCAN `S` codes.
 pub const BITRATES: &[u32] =
@@ -64,8 +69,17 @@ trait Bus {
 #[derive(Clone)]
 pub enum Adapter {
     Demo,
-    Slcan { port: String, description: String },
-    GsUsb { device: Box<nusb::DeviceInfo> },
+    Slcan {
+        port: String,
+        description: String,
+    },
+    GsUsb {
+        device: Box<nusb::DeviceInfo>,
+    },
+    /// A recording played back.
+    Replay {
+        path: PathBuf,
+    },
 }
 
 impl Adapter {
@@ -73,6 +87,7 @@ impl Adapter {
     pub fn key(&self) -> String {
         match self {
             Self::Demo => "demo".into(),
+            Self::Replay { path } => format!("replay:{}", path.display()),
             Self::Slcan { port, .. } => format!("slcan:{port}"),
             Self::GsUsb { device } => format!(
                 "gs_usb:{:04x}:{:04x}:{}",
@@ -88,7 +103,11 @@ impl Adapter {
 
     pub fn label(&self) -> String {
         match self {
-            Self::Demo => "Demo (bez sprzętu)".into(),
+            Self::Demo => tr("Demo (bez sprzętu)").into(),
+            Self::Replay { path } => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                t!("Nagranie · {}", "Recording · {}", name)
+            }
             Self::Slcan { port, description } if description.is_empty() => {
                 format!("SLCAN · {port}")
             }
@@ -106,6 +125,7 @@ impl Adapter {
     fn open(&self, bitrate: u32, listen_only: bool) -> Result<Box<dyn Bus>, String> {
         match self {
             Self::Demo => Ok(Box::new(demo::Demo::new())),
+            Self::Replay { path } => Ok(Box::new(replay::Replay::open(path)?)),
             Self::Slcan { port, .. } => slcan::open(port, bitrate, listen_only),
             Self::GsUsb { device } => gsusb::open(device, bitrate, listen_only),
         }
@@ -123,7 +143,9 @@ pub fn scan() -> (Vec<Adapter>, Option<String>) {
                 .filter(gsusb::is_supported)
                 .map(|device| Adapter::GsUsb { device: Box::new(device) }),
         ),
-        Err(e) => errors.push(format!("Nie można odczytać listy USB: {e}")),
+        Err(e) => {
+            errors.push(t!("Nie można odczytać listy USB: {}", "Cannot read the USB list: {}", e))
+        }
     }
     match serialport::available_ports() {
         Ok(ports) => {
@@ -148,9 +170,15 @@ pub fn scan() -> (Vec<Adapter>, Option<String>) {
             ports.sort_by_key(|(usb, adapter)| (!usb, adapter.key()));
             adapters.extend(ports.into_iter().map(|(_, adapter)| adapter));
         }
-        Err(e) => errors.push(format!("Nie można odczytać listy portów: {e}")),
+        Err(e) => errors.push(t!(
+            "Nie można odczytać listy portów: {}",
+            "Cannot read the port list: {}",
+            e
+        )),
     }
     adapters.push(Adapter::Demo);
+    let recordings = crate::recording::list(&crate::recording::folder());
+    adapters.extend(recordings.into_iter().map(|path| Adapter::Replay { path }));
     (adapters, (!errors.is_empty()).then(|| errors.join("; ")))
 }
 
@@ -161,9 +189,49 @@ pub enum Command {
         job: u64,
         frame: CanFrame,
         period: Duration,
+        ramp: Option<Ramp>,
     },
     Stop(u64),
+    /// Stops every job, then sends zero once to every motor that was given a
+    /// command, so that it stops being driven sooner than by its timeout.
     StopAll,
+}
+
+/// Moves a job's values to `target` over `duration`, starting from what the
+/// job sent last, or from zero.
+#[derive(Clone, Debug)]
+pub struct Ramp {
+    pub message: &'static Message,
+    pub vesc_id: u8,
+    /// As encoded, so after any scaling.
+    pub target: Vec<f64>,
+    pub duration: Duration,
+}
+
+impl Ramp {
+    /// Where a ramp starts when nothing was sent before.
+    fn rest(&self) -> Vec<f64> {
+        let fields = self.message.fields.iter().zip(&self.target);
+        fields.map(|(f, &to)| if f.is_numeric() { 0f64.clamp(f.min, f.max) } else { to }).collect()
+    }
+}
+
+struct Ramping {
+    ramp: Ramp,
+    from: Vec<f64>,
+    start: Instant,
+}
+
+impl Ramping {
+    fn values(&self, now: Instant) -> Vec<f64> {
+        let duration = self.ramp.duration.as_secs_f64();
+        let part = if duration > 0.0 {
+            now.saturating_duration_since(self.start).as_secs_f64() / duration
+        } else {
+            1.0
+        };
+        vesc::between(self.ramp.message, &self.from, &self.ramp.target, part)
+    }
 }
 
 #[derive(Debug)]
@@ -207,6 +275,7 @@ impl Connection {
             listen_only,
             jobs: HashMap::new(),
             warnings: HashMap::new(),
+            driven: Vec::new(),
         };
         std::thread::Builder::new()
             .name("can".into())
@@ -236,7 +305,7 @@ impl Connection {
             Err(TryRecvError::Empty) => None,
             // Only after `Closed`, unless the worker panicked.
             Err(TryRecvError::Disconnected) => {
-                Some(Event::Closed(Some("Wątek CAN zakończył się niespodziewanie".into())))
+                Some(Event::Closed(Some(tr("Wątek CAN zakończył się niespodziewanie").into())))
             }
         }
     }
@@ -259,9 +328,25 @@ impl Drop for Connection {
 }
 
 struct Job {
+    /// The last one sent, or the target.
     frame: CanFrame,
     period: Duration,
     due: Instant,
+    ramp: Option<Ramping>,
+}
+
+impl Job {
+    /// What the job sent last, in the layout of `ramp`.
+    fn last_values(&self, ramp: &Ramp) -> Option<Vec<f64>> {
+        match vesc::decode(&self.frame) {
+            vesc::Decoded::Ok { header, message, values, .. }
+                if message == ramp.message && header.vesc_id == ramp.vesc_id =>
+            {
+                Some(values)
+            }
+            _ => None,
+        }
+    }
 }
 
 struct Worker {
@@ -271,6 +356,8 @@ struct Worker {
     listen_only: bool,
     jobs: HashMap<u64, Job>,
     warnings: HashMap<String, Instant>,
+    /// IDs of motor commands sent since the last StopAll.
+    driven: Vec<u32>,
 }
 
 impl Worker {
@@ -291,7 +378,8 @@ impl Worker {
                 match self.commands.try_recv() {
                     Ok(command) => self.execute(bus, command, &mut out)?,
                     Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => return bus.abort_tx(),
+                    // Disconnecting, or the program is closing.
+                    Err(TryRecvError::Disconnected) => return self.close(bus, &mut out),
                 }
             }
             self.send_due(bus, &mut out)?;
@@ -316,12 +404,24 @@ impl Worker {
     ) -> Result<(), String> {
         match command {
             Command::Send(frame) => self.transmit(bus, &frame, out),
-            Command::Start { job, frame, period } => {
+            Command::Start { job, frame, period, ramp } => {
                 let period = period.max(MIN_PERIOD);
-                let due = Instant::now();
+                let now = Instant::now();
+                let old = self.jobs.get(&job);
                 // Keep the phase of a running job whose contents change.
-                let due = self.jobs.get(&job).map_or(due, |old| old.due.min(due + period));
-                self.jobs.insert(job, Job { frame, period, due });
+                let due = old.map_or(now, |old| old.due.min(now + period));
+                let ramp = ramp.map(|ramp| {
+                    let from = old.and_then(|old| old.last_values(&ramp));
+                    Ramping { from: from.unwrap_or_else(|| ramp.rest()), ramp, start: now }
+                });
+                // A job that has not sent anything yet must not report the target.
+                let frame = match &ramp {
+                    Some(r) => {
+                        vesc::encode(r.ramp.message, r.ramp.vesc_id, &r.from).unwrap_or(frame)
+                    }
+                    None => frame,
+                };
+                self.jobs.insert(job, Job { frame, period, due, ramp });
                 Ok(())
             }
             Command::Stop(job) => {
@@ -330,15 +430,42 @@ impl Worker {
             }
             Command::StopAll => {
                 self.jobs.clear();
-                bus.abort_tx()
+                bus.abort_tx()?;
+                let zeros: Vec<_> = self
+                    .driven
+                    .drain(..)
+                    .filter_map(|id| vesc::zero_of(&CanFrame::data(id, true, &[1; 4]).ok()?))
+                    .collect();
+                zeros.iter().try_for_each(|frame| self.transmit(bus, frame, out))?;
+                // Sending the zeros recorded them again.
+                self.driven.clear();
+                Ok(())
             }
         }
+    }
+
+    /// Like STOP: the motors get their zeros before the adapter is closed.
+    fn close(&mut self, bus: &mut dyn Bus, out: &mut Vec<BusEvent>) -> Result<(), String> {
+        let zeros = !self.driven.is_empty();
+        self.execute(bus, Command::StopAll, out)?;
+        self.report(out);
+        if zeros {
+            // Closing the adapter may drop frames it has not sent yet.
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
     }
 
     fn send_due(&mut self, bus: &mut dyn Bus, out: &mut Vec<BusEvent>) -> Result<(), String> {
         let now = Instant::now();
         let mut frames = Vec::new();
         for job in self.jobs.values_mut().filter(|job| job.due <= now) {
+            if let Some(ramping) = &job.ramp {
+                let ramp = &ramping.ramp;
+                if let Ok(frame) = vesc::encode(ramp.message, ramp.vesc_id, &ramping.values(now)) {
+                    job.frame = frame;
+                }
+            }
             frames.push(job.frame);
             job.due += job.period;
             if job.due <= now {
@@ -356,15 +483,18 @@ impl Worker {
         out: &mut Vec<BusEvent>,
     ) -> Result<(), String> {
         if self.listen_only {
-            out.push(BusEvent::Warning("Tryb nasłuchu: ramka nie została wysłana".into()));
+            out.push(BusEvent::Warning(tr("Tryb nasłuchu: ramka nie została wysłana").into()));
             return Ok(());
+        }
+        if vesc::zero_of(frame).is_some() && !self.driven.contains(&frame.id) {
+            self.driven.push(frame.id);
         }
         match bus.send(frame, out) {
             Ok(()) => Ok(()),
             Err(SendError::Busy) => {
                 out.push(BusEvent::Warning(
-                    "Nie wysłano ramki: kolejka adaptera jest pełna. Brak ACK? Sprawdź bitrate, \
-                     okablowanie, terminację i czy na magistrali jest drugi węzeł"
+                    tr("Nie wysłano ramki: kolejka adaptera jest pełna. Brak ACK? Sprawdź bitrate, \
+                     okablowanie, terminację i czy na magistrali jest drugi węzeł")
                         .into(),
                 ));
                 Ok(())
@@ -504,7 +634,7 @@ mod tests {
     fn cyclic_jobs_keep_their_period_and_stop() {
         let (connection, log) = connect(false);
         let period = Duration::from_millis(20);
-        connection.send(Command::Start { job: 1, frame: frame(1), period });
+        connection.send(Command::Start { job: 1, frame: frame(1), period, ramp: None });
         pause(600);
         connection.send(Command::StopAll);
         pause(60);
@@ -519,14 +649,95 @@ mod tests {
         assert_eq!(log.lock().unwrap().sent.len(), count, "nothing is sent after StopAll");
     }
 
+    fn current(id: u8, amps: f64) -> CanFrame {
+        vesc::encode(vesc::message(1, id).unwrap(), id, &[amps]).unwrap()
+    }
+
+    fn amps(frame: &CanFrame) -> f64 {
+        f64::from(i32::from_be_bytes(frame.payload().try_into().unwrap())) / 1000.0
+    }
+
+    #[test]
+    fn stop_all_sends_zero_once_to_every_driven_motor() {
+        let (connection, log) = connect(false);
+        let period = Duration::from_millis(10);
+        connection.send(Command::Start { job: 1, frame: current(5, 3.0), period, ramp: None });
+        connection.send(Command::Send(current(6, 2.0)));
+        // Not motor commands.
+        connection.send(Command::Send(frame(1)));
+        let position = vesc::message(vesc::SET_POS, 7).unwrap();
+        connection.send(Command::Send(vesc::encode(position, 7, &[90.0]).unwrap()));
+        pause(50);
+        log.lock().unwrap().sent.clear();
+        connection.send(Command::StopAll);
+        pause(40);
+        let sent: Vec<_> = log.lock().unwrap().sent.iter().map(|(_, f)| *f).collect();
+        // The job may still have sent once before StopAll arrived.
+        let first = sent.iter().position(|f| amps(f) == 0.0).unwrap();
+        let mut zeros = sent[first..].to_vec();
+        zeros.sort_by_key(|f| f.id);
+        assert_eq!(zeros, [current(5, 0.0), current(6, 0.0)], "{sent:?}");
+
+        log.lock().unwrap().sent.clear();
+        connection.send(Command::StopAll);
+        pause(40);
+        assert!(log.lock().unwrap().sent.is_empty(), "the zeros are sent once");
+    }
+
+    #[test]
+    fn disconnecting_sends_the_zeros_too() {
+        let (connection, log) = connect(false);
+        let period = Duration::from_millis(10);
+        connection.send(Command::Start { job: 1, frame: current(5, 3.0), period, ramp: None });
+        pause(30);
+        drop(connection);
+        let log = log.lock().unwrap();
+        assert!(log.closed);
+        assert_eq!(log.sent.last().map(|(_, f)| *f), Some(current(5, 0.0)));
+    }
+
+    #[test]
+    fn a_ramp_rises_gradually_and_continues_from_the_last_value() {
+        let (connection, log) = connect(false);
+        let message = vesc::message(1, 5).unwrap();
+        let ramp = |target, ms| {
+            Some(Ramp {
+                message,
+                vesc_id: 5,
+                target: vec![target],
+                duration: Duration::from_millis(ms),
+            })
+        };
+        let period = Duration::from_millis(10);
+        let start = |target, ms| Command::Start {
+            job: 1,
+            frame: current(5, target),
+            period,
+            ramp: ramp(target, ms),
+        };
+        connection.send(start(10.0, 300));
+        pause(450);
+        let sent: Vec<f64> = log.lock().unwrap().sent.iter().map(|(_, f)| amps(f)).collect();
+        assert!(sent[0] < 1.0 && *sent.last().unwrap() == 10.0, "{sent:?}");
+        assert!(sent.windows(2).all(|w| w[0] <= w[1]), "{sent:?}");
+        assert!(sent.iter().filter(|&&a| a > 0.0 && a < 10.0).count() >= 10, "{sent:?}");
+
+        // A new target starts where the motor is, not from zero.
+        log.lock().unwrap().sent.clear();
+        connection.send(start(4.0, 300));
+        pause(100);
+        let sent: Vec<f64> = log.lock().unwrap().sent.iter().map(|(_, f)| amps(f)).collect();
+        assert!(sent.iter().all(|&a| a > 4.0 && a <= 10.0), "{sent:?}");
+    }
+
     #[test]
     fn a_job_can_be_replaced_and_stopped_alone() {
         let (connection, log) = connect(false);
         let period = Duration::from_millis(10);
-        connection.send(Command::Start { job: 1, frame: frame(1), period });
-        connection.send(Command::Start { job: 2, frame: frame(2), period });
+        connection.send(Command::Start { job: 1, frame: frame(1), period, ramp: None });
+        connection.send(Command::Start { job: 2, frame: frame(2), period, ramp: None });
         pause(60);
-        connection.send(Command::Start { job: 1, frame: frame(3), period });
+        connection.send(Command::Start { job: 1, frame: frame(3), period, ramp: None });
         connection.send(Command::Stop(2));
         pause(40);
         log.lock().unwrap().sent.clear();
@@ -541,7 +752,7 @@ mod tests {
         let (connection, log) = connect(true);
         connection.send(Command::Send(frame(1)));
         let period = Duration::from_millis(5);
-        connection.send(Command::Start { job: 1, frame: frame(2), period });
+        connection.send(Command::Start { job: 1, frame: frame(2), period, ramp: None });
         pause(100);
         assert!(log.lock().unwrap().sent.is_empty());
         let warnings =
@@ -566,7 +777,7 @@ mod tests {
     fn closing_stops_jobs_and_releases_the_adapter() {
         let (mut connection, log) = connect(false);
         let period = Duration::from_millis(5);
-        connection.send(Command::Start { job: 1, frame: frame(1), period });
+        connection.send(Command::Start { job: 1, frame: frame(1), period, ramp: None });
         pause(50);
         connection.close();
         pause(50);

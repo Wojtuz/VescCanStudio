@@ -6,7 +6,9 @@ mod can;
 mod compose;
 mod frame;
 mod history;
+mod i18n;
 mod inspector;
+mod recording;
 mod store;
 mod vesc;
 
