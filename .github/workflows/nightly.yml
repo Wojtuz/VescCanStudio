@@ -1,13 +1,41 @@
 name: VescCanStudio
 
 on:
+  workflow_dispatch:
   push:
     branches: [ "main" ]
 
-jobs:
-  test:
-    runs-on: ubuntu-latest
+concurrency:
+  group: nightly
+  cancel-in-progress: true
 
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: linux
+
+          - os: windows-latest
+            name: windows
+
+          - os: macos-latest
+            name: macos
+
+    runs-on: ${{ matrix.os }}
     steps:
-    - name: Echo test
-      run: echo ok
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Rust
+        uses: dtolnay/rust-toolchain@stable
+      
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
